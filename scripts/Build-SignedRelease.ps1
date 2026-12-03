@@ -1,22 +1,24 @@
-# Run on a trusted Windows signing machine with the Windows SDK, NSIS and Minisign.
+# Build an update-signed setup on Windows with the Windows SDK, NSIS and Minisign.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)]
-    [ValidatePattern('^[0-9a-fA-F]{40}$')]
-    [string] $CertificateThumbprint,
-
-    [Parameter(Mandatory)]
-    [uri] $TimestampUrl,
-
     [Parameter(Mandatory)]
     [string] $UpdatePublicKey,
 
     [Parameter(Mandatory)]
-    [string] $UpdatePrivateKey
+    [string] $UpdatePrivateKey,
+
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [string] $CertificateThumbprint,
+
+    [uri] $TimestampUrl
 )
 
 $ErrorActionPreference = 'Stop'
-if ($TimestampUrl.Scheme -notin 'http', 'https') {
+$useAuthenticode = [bool] $CertificateThumbprint
+if ($useAuthenticode -xor ($null -ne $TimestampUrl)) {
+    throw 'Specify both CertificateThumbprint and TimestampUrl for Authenticode, or omit both.'
+}
+if ($useAuthenticode -and (!$TimestampUrl.IsAbsoluteUri -or $TimestampUrl.Scheme -notin 'http', 'https')) {
     throw 'Use an HTTP or HTTPS RFC 3161 timestamp server.'
 }
 
@@ -27,7 +29,9 @@ if ($key -notmatch '^RW[A-Za-z0-9+/]+={0,2}$') {
     throw 'The Minisign public key file is invalid.'
 }
 
-$signTool = (Get-Command signtool.exe -CommandType Application).Source
+if ($useAuthenticode) {
+    $signTool = (Get-Command signtool.exe -CommandType Application).Source
+}
 $minisign = (Get-Command minisign.exe -CommandType Application).Source
 $nsis = (Get-Command makensis.exe -CommandType Application).Source
 $cargo = (Get-Command cargo.exe -CommandType Application).Source
@@ -72,18 +76,29 @@ try {
     Invoke-Checked $cargo @('build', '--locked', '--release', '--target-dir', 'target',
         '--target', 'x86_64-pc-windows-msvc')
     $binary = Join-Path $repo 'target/x86_64-pc-windows-msvc/release/desktiles.exe'
-    Protect-Executable $binary
-    Invoke-Checked $nsis @("/DDESKTILES_BINARY=$binary", 'installer/DeskTiles.nsi')
-    $setup = Join-Path $repo 'installer/DeskTiles-Windows-x64-Setup.exe'
-    Protect-Executable $setup
+    $staging = Join-Path $repo "target/desktiles-package-$([guid]::NewGuid().ToString('N'))"
+    $assets = Join-Path $staging 'assets'
+    New-Item -ItemType Directory -Path $assets | Out-Null
+    if ($useAuthenticode) {
+        $signedBinary = Join-Path $staging 'desktiles.exe'
+        Copy-Item -LiteralPath $binary -Destination $signedBinary
+        Protect-Executable $signedBinary
+        $binary = $signedBinary
+    }
+    $setup = Join-Path $assets 'DeskTiles-Windows-x64-Setup.exe'
+    Invoke-Checked $nsis @("/DDESKTILES_BINARY=$binary", "/DDESKTILES_OUTPUT=$setup",
+        "/DDESKTILES_VERSION=$version", 'installer/DeskTiles.nsi')
+    if ($useAuthenticode) {
+        Protect-Executable $setup
+    }
 
     $signaturePath = "$setup.minisig"
     Invoke-Checked $minisign @('-S', '-s', $privateKeyPath, '-m', $setup, '-x', $signaturePath,
         '-t', "DeskTiles $version")
     Invoke-Checked $minisign @('-V', '-p', $publicKeyPath, '-m', $setup, '-x', $signaturePath)
 
-    New-Item -ItemType Directory -Path $destination | Out-Null
-    Copy-Item -LiteralPath $setup, $signaturePath -Destination $destination
+    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+    [IO.Directory]::Move($assets, $destination)
     Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $destination (Split-Path -Leaf $setup))
 }
 finally {

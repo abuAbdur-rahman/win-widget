@@ -10,12 +10,11 @@ Native desktop widgets for Windows. Arrange clocks, a Lagos date tile, Now Playi
 
 ## Get started
 
-1. Download **DeskTiles-Windows-x64.zip** from [GitHub Releases][releases].
-2. Exit any running copy from a widget’s right-click menu.
-3. Extract the ZIP to a permanent folder and run `desktiles.exe`.
-4. To find it again in Windows Start, select **Settings → Create Start menu shortcut** and search for **DeskTiles (Portable)**.
+1. Download **DeskTiles-Windows-x64-Setup.exe** from a [GitHub release][releases] that includes it.
+2. Run setup. It installs for your Windows account and adds **DeskTiles** to Start and Installed Apps.
+3. In DeskTiles, choose **Settings → Check for updates** to install newer releases signed with the project's update key.
 
-The beta is an unsigned portable build. Windows may index the EXE as an app, but it still runs from the extracted folder. The Start menu shortcut points to that folder. A separate NSIS setup package installs the app per user, and a public signed installer is still pending. [Build a local test installer](docs/installing-and-signing.md#build-a-test-installer-on-windows)
+The original Beta 1 ZIP is portable and cannot install updates itself. [Installer and update signing guide](docs/installing-and-signing.md)
 
 ## Features
 
@@ -68,7 +67,7 @@ Serve the repository root with a local static server to try [the early manager p
 
 ## Beta status
 
-Hands-on Windows validation is still needed for mixed-DPI dragging, Show Desktop, Explorer restart recovery, and live media controls. Public signed setup, background blur, and local MCP controls remain pending.
+Hands-on Windows validation is still needed for mixed-DPI dragging, Show Desktop, Explorer restart recovery, and live media controls. Background blur and local MCP controls remain pending. Update signatures verify downloads inside DeskTiles; they do not grant Windows publisher trust.
 
 ## License
 

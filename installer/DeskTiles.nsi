@@ -3,8 +3,11 @@ Unicode true
 !ifndef DESKTILES_BINARY
   !define DESKTILES_BINARY "..\target\release\desktiles.exe"
 !endif
+!ifndef DESKTILES_OUTPUT
+  !define DESKTILES_OUTPUT "DeskTiles-Windows-x64-Setup.exe"
+!endif
 Name "DeskTiles"
-OutFile "DeskTiles-Windows-x64-Setup.exe"
+OutFile "${DESKTILES_OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\DeskTiles"
 RequestExecutionLevel user
 AutoCloseWindow true
@@ -48,6 +51,10 @@ Section "Install"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\DeskTiles.lnk" "$INSTDIR\desktiles.exe" "" "$INSTDIR\desktiles.exe" 0
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles" "DisplayName" "DeskTiles"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles" "InstallLocation" "$INSTDIR"
+  !ifdef DESKTILES_VERSION
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles" "DisplayVersion" "${DESKTILES_VERSION}"
+  !endif
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 
