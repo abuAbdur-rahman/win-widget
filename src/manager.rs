@@ -34,6 +34,7 @@ use crate::clock::{
     toggle_layout_lock, toggle_widget, visibility, widget_name,
 };
 use crate::icons::{Symbol, app_icon, draw_symbol, rounded_surface};
+use crate::widgets::{Kind, Settings as WidgetSettings};
 use crate::{layout_preview, world_clock};
 
 const CLASS: PCWSTR = w!("DeskTilesManager");
@@ -52,8 +53,6 @@ const OPACITY_VALUE: usize = 32;
 const TBM_GETPOS: u32 = 0x0400;
 const TB_THUMBTRACK: usize = 5;
 const LAYOUT: usize = 18;
-const CLOCK_ONE: usize = 19;
-const CLOCK_TWO: usize = 20;
 const SHORTCUT: usize = 21;
 const UPDATE_DETAIL: usize = 22;
 const PICK: usize = 23;
@@ -66,15 +65,48 @@ const SHOW_WIDGETS: usize = 29;
 const SCROLL: usize = 30;
 const LAYOUT_STATUS: usize = 31;
 const ADD_WIDGET: usize = 33;
-const PREVIOUS: usize = 34;
-const PLAY_PAUSE: usize = 35;
-const NEXT: usize = 36;
-const WIDGETS: [usize; crate::clock::WIDGET_COUNT] = [1, 2, 3, 16, 17, 37, 38, 39];
+const WIDGET_START: usize = 100;
+const EDIT_START: usize = 120;
+const TYPE_START: usize = 140;
+const CITY_START: usize = 150;
+const MCP_TOGGLE: usize = 170;
+const MCP_CONFIG: usize = 171;
+const PICKER_BACK: usize = 172;
+const PICKER_DELETE: usize = 173;
+const TRANSPORT: [usize; 3] = [174, 175, 176];
+const TYPES: [(Kind, PCWSTR); 4] = [
+    (Kind::Clock, w!("Clock")),
+    (Kind::Date, w!("Date")),
+    (Kind::NowPlaying, w!("Now Playing")),
+    (Kind::System, w!("System Resources")),
+];
+
+#[derive(Clone, Copy, Default)]
+struct Picker {
+    active: bool,
+    editing: Option<u64>,
+    zone_for: Option<Kind>,
+}
+
+fn widgets() -> std::ops::Range<usize> {
+    WIDGET_START..WIDGET_START + crate::clock::WIDGET_COUNT
+}
+fn edits() -> std::ops::Range<usize> {
+    EDIT_START..EDIT_START + crate::clock::WIDGET_COUNT
+}
+fn types() -> std::ops::Range<usize> {
+    TYPE_START..TYPE_START + TYPES.len()
+}
+fn cities() -> std::ops::Range<usize> {
+    CITY_START..CITY_START + world_clock::CITY_COUNT
+}
+
 const NAV: [usize; 3] = [DESKTOP, LAYOUT, SETTINGS];
 const APPEARANCE: [usize; 2] = [LIGHT, DARK];
 const MOVE_BUTTONS: [usize; 4] = [LEFT, UP, DOWN, RIGHT];
 
 thread_local! {
+    static PICKER: Cell<Picker> = const { Cell::new(Picker { active: false, editing: None, zone_for: None }) };
     static PAGE: Cell<Page> = const { Cell::new(Page::Desktop) };
     static PORTABLE: Cell<bool> = const { Cell::new(true) };
     static SCROLL_Y: Cell<[i32; 3]> = const { Cell::new([0; 3]) };
@@ -121,7 +153,7 @@ pub fn create(instance: HINSTANCE) -> io::Result<HWND> {
         let radio = BS_AUTORADIOBUTTON as u32;
         let check = BS_AUTOCHECKBOX as u32;
         // Standard button types keep UI Automation's toggle and radio state. Only paint is custom.
-        for (id, title, style) in [
+        let buttons = [
             (DESKTOP, w!("Desktop"), radio | WS_GROUP),
             (LAYOUT, w!("Layout"), radio),
             (SETTINGS, w!("Settings"), radio),
@@ -133,26 +165,31 @@ pub fn create(instance: HINSTANCE) -> io::Result<HWND> {
             (RIGHT, w!("Move selected widget right"), push),
             (UNDO, w!("Undo last widget move"), push),
             (SHOW_WIDGETS, w!("Show widgets"), push),
-            (CLOCK_ONE, w!("Clock 1"), push),
-            (CLOCK_TWO, w!("Clock 2"), push),
             (LIGHT, w!("Light theme"), radio | WS_GROUP),
             (DARK, w!("Dark theme"), radio),
-            (WIDGETS[0], w!("Lagos clock"), check | WS_GROUP),
-            (WIDGETS[1], w!("Toronto clock"), check),
-            (WIDGETS[2], w!("Lagos date"), check),
-            (WIDGETS[3], w!("Now Playing"), check),
-            (WIDGETS[4], w!("System"), check),
-            (WIDGETS[5], w!("Added widget"), check),
-            (WIDGETS[6], w!("Added widget"), check),
-            (WIDGETS[7], w!("Added widget"), check),
             (ADD_WIDGET, w!("Add widget"), push),
-            (PREVIOUS, w!("Previous track"), push),
-            (PLAY_PAUSE, w!("Play/Pause"), push),
-            (NEXT, w!("Next track"), push),
+            (PICKER_BACK, w!("Back"), push),
+            (PICKER_DELETE, w!("Delete widget"), push),
+            (TRANSPORT[0], w!("Previous track"), push),
+            (TRANSPORT[1], w!("Play/Pause"), push),
+            (TRANSPORT[2], w!("Next track"), push),
+            (MCP_TOGGLE, w!("Enable MCP"), check),
+            (MCP_CONFIG, w!("Copy client config"), push),
             (UPDATE, w!("Check for updates"), push | WS_GROUP),
             (SHORTCUT, w!("Create portable shortcut"), push),
             (EXIT, w!("Quit DeskTiles"), push),
-        ] {
+        ];
+        for (id, title, style) in buttons
+            .into_iter()
+            .chain(widgets().map(|id| (id, w!("Widget"), check)))
+            .chain(edits().map(|id| (id, w!("Edit widget"), push)))
+            .chain(
+                types()
+                    .zip(TYPES.iter())
+                    .map(|(id, (_, title))| (id, *title, push)),
+            )
+            .chain(cities().map(|id| (id, w!("City"), push)))
+        {
             let button = create_child(
                 window,
                 instance,
@@ -314,9 +351,14 @@ pub fn sync(window: HWND) {
     for (index, id) in NAV.into_iter().enumerate() {
         mark(window, id, PAGE.get().slot() == index);
     }
-    for (index, id) in WIDGETS.into_iter().enumerate() {
+    for (index, id) in widgets().enumerate() {
         label(window, id, &editor_name(index));
         mark(window, id, visibility() & (1 << index) != 0);
+        label(
+            window,
+            EDIT_START + index,
+            &format!("Edit {}", widget_name(index)),
+        );
     }
     mark(window, LIGHT, current.light);
     mark(window, DARK, !current.light);
@@ -327,13 +369,19 @@ pub fn sync(window: HWND) {
         InvalidateRect(opacity, null(), 0);
     }
     label(window, OPACITY_VALUE, &format!("{percent}%"));
-    for (index, id) in [CLOCK_ONE, CLOCK_TWO].into_iter().enumerate() {
-        label(
-            window,
-            id,
-            &format!("Clock {}: {}", index + 1, world_clock::city(index)),
-        );
+    for (index, id) in cities().enumerate() {
+        label(window, id, world_clock::zone_city(index));
     }
+    mark(window, MCP_TOGGLE, crate::mcp::enabled());
+    label(
+        window,
+        MCP_TOGGLE,
+        if crate::mcp::enabled() {
+            "Disable MCP"
+        } else {
+            "Enable MCP"
+        },
+    );
     label(
         window,
         LOCK,
@@ -370,9 +418,27 @@ impl Geometry {
             visibility() != 0,
             PORTABLE.get(),
         );
-        frame.widget_count = (0..WIDGETS.len())
-            .filter(|&index| crate::clock::widget_exists(index))
-            .count() as i32;
+        let picker = PICKER.get();
+        frame.playback = page == Page::Desktop
+            && picker.active
+            && picker.zone_for.is_none()
+            && picker
+                .editing
+                .and_then(|id| crate::clock::get_widget(id).ok())
+                .is_some_and(|widget| {
+                    widget.settings.kind == Kind::NowPlaying && widget.settings.visible
+                });
+        frame.editing = page == Page::Desktop
+            && picker.active
+            && picker.editing.is_some()
+            && picker.zone_for.is_none();
+        frame.widget_count = if page == Page::Desktop && picker.active {
+            if picker.zone_for.is_some() { 6 } else { 2 }
+        } else {
+            (0..crate::clock::WIDGET_COUNT)
+                .filter(|&index| crate::clock::widget_exists(index))
+                .count() as i32
+        };
         let scroll = SCROLL_Y.get()[page.slot()].clamp(0, frame.max_scroll());
         Self { frame, dpi, scroll }
     }
@@ -429,21 +495,55 @@ fn size_initial_window(window: HWND) {
 
 fn body_control(frame: &Frame, page: Page, id: usize) -> Option<Rect> {
     match page {
+        Page::Desktop if PICKER.get().active => {
+            let picker = PICKER.get();
+            match id {
+                PICKER_BACK => Some(frame.add_widget()),
+                id if frame.playback && TRANSPORT.contains(&id) => Some(
+                    frame
+                        .playback_buttons()
+                        .segment((id - TRANSPORT[0]) as i32, 3),
+                ),
+                PICKER_DELETE if picker.editing.is_some() && picker.zone_for.is_none() => {
+                    Some(frame.picker_delete())
+                }
+                id if picker.zone_for.is_some() && cities().contains(&id) => {
+                    Some(frame.picker_choice(id - CITY_START))
+                }
+                id if picker.zone_for.is_none() && types().contains(&id) => {
+                    Some(frame.picker_choice(id - TYPE_START))
+                }
+                _ => None,
+            }
+        }
         Page::Desktop => match id {
             ADD_WIDGET => Some(frame.add_widget()),
-            PREVIOUS..=NEXT if visibility() & (1 << crate::media::INDEX) != 0 => {
-                Some(frame.media_controls().segment((id - PREVIOUS) as i32, 3))
+            id if widgets().contains(&id) || edits().contains(&id) => {
+                let is_edit = edits().contains(&id);
+                let index = id - if is_edit { EDIT_START } else { WIDGET_START };
+                if !crate::clock::widget_exists(index) {
+                    return None;
+                }
+                let row = (0..index)
+                    .filter(|&index| crate::clock::widget_exists(index))
+                    .count() as i32;
+                let r = frame.widget(row);
+                let edit_width = 72.min(r.w / 3);
+                if is_edit {
+                    Some(Rect::new(
+                        r.right() - edit_width,
+                        r.y + 6,
+                        edit_width,
+                        r.h - 12,
+                    ))
+                } else {
+                    Some(Rect::new(r.x, r.y, r.w - edit_width - GAP, r.h))
+                }
             }
-            _ => WIDGETS
-                .iter()
-                .enumerate()
-                .filter(|&(index, _)| crate::clock::widget_exists(index))
-                .position(|(_, &widget)| widget == id)
-                .map(|row| frame.widget(row as i32)),
+            _ => None,
         },
         Page::Layout => match id {
             LOCK => Some(frame.lock()),
-            CLOCK_ONE | CLOCK_TWO => Some(frame.clocks().segment((id - CLOCK_ONE) as i32, 2)),
             SHOW_WIDGETS if visibility() == 0 => Some(frame.show_widgets()),
             _ if visibility() == 0 => None,
             PICK => Some(frame.editor().pick),
@@ -454,6 +554,8 @@ fn body_control(frame: &Frame, page: Page, id: usize) -> Option<Rect> {
         },
         Page::Settings => match id {
             LIGHT | DARK => Some(frame.choice_row(0).choices.segment((id - LIGHT) as i32, 2)),
+            MCP_TOGGLE => Some(frame.mcp_buttons().segment(0, 2)),
+            MCP_CONFIG => Some(frame.mcp_buttons().segment(1, 2)),
             OPACITY => Some(frame.opacity_slider()),
             OPACITY_VALUE => Some(frame.opacity_value()),
             UPDATE => Some(frame.update().action),
@@ -506,29 +608,35 @@ fn layout(window: HWND) {
     }
     place(window, EXIT, Some(g.rect(f.quit(), false)));
     let page = PAGE.get();
-    for id in WIDGETS.into_iter().chain(APPEARANCE).chain([
-        ADD_WIDGET,
-        PREVIOUS,
-        PLAY_PAUSE,
-        NEXT,
-        LOCK,
-        PICK,
-        LEFT,
-        UP,
-        DOWN,
-        RIGHT,
-        UNDO,
-        SHOW_WIDGETS,
-        CLOCK_ONE,
-        CLOCK_TWO,
-        UPDATE,
-        UPDATE_STATUS,
-        UPDATE_DETAIL,
-        SHORTCUT,
-        LAYOUT_STATUS,
-        OPACITY,
-        OPACITY_VALUE,
-    ]) {
+    for id in widgets()
+        .chain(edits())
+        .chain(types())
+        .chain(cities())
+        .chain(APPEARANCE)
+        .chain(TRANSPORT)
+        .chain([
+            ADD_WIDGET,
+            PICKER_BACK,
+            PICKER_DELETE,
+            MCP_TOGGLE,
+            MCP_CONFIG,
+            LOCK,
+            PICK,
+            LEFT,
+            UP,
+            DOWN,
+            RIGHT,
+            UNDO,
+            SHOW_WIDGETS,
+            UPDATE,
+            UPDATE_STATUS,
+            UPDATE_DETAIL,
+            SHORTCUT,
+            LAYOUT_STATUS,
+            OPACITY,
+            OPACITY_VALUE,
+        ])
+    {
         place(
             window,
             id,
@@ -763,8 +871,46 @@ unsafe extern "system" fn window_proc(
 }
 
 fn activate(window: HWND, id: usize) {
-    if let Some(index) = WIDGETS.iter().position(|&widget| widget == id) {
-        toggle_widget(index);
+    if widgets().contains(&id) {
+        toggle_widget(id - WIDGET_START);
+        return;
+    }
+    if edits().contains(&id) {
+        if let Some(widget) = crate::clock::widget(id - EDIT_START) {
+            show_picker(
+                window,
+                Picker {
+                    active: true,
+                    editing: Some(widget.id),
+                    zone_for: None,
+                },
+            );
+        }
+        return;
+    }
+    if types().contains(&id) {
+        let kind = TYPES[id - TYPE_START].0;
+        if kind.uses_zone() {
+            show_picker(
+                window,
+                Picker {
+                    zone_for: Some(kind),
+                    ..PICKER.get()
+                },
+            );
+        } else {
+            save_picker(window, kind, None);
+        }
+        return;
+    }
+    if cities().contains(&id) {
+        if let Some(kind) = PICKER.get().zone_for {
+            save_picker(window, kind, Some(world_clock::zone_name(id - CITY_START)));
+        }
+        return;
+    }
+    if let Some(index) = TRANSPORT.iter().position(|&button| button == id) {
+        crate::media::send(crate::media::Action::ALL[index]);
         return;
     }
     match id {
@@ -776,24 +922,40 @@ fn activate(window: HWND, id: usize) {
             toggle_layout_lock();
         }
         PICK => choose_widget(window),
-        ADD_WIDGET => widget_library(window),
-        PREVIOUS => crate::media::send(crate::media::Action::Previous),
-        PLAY_PAUSE => crate::media::send(crate::media::Action::Toggle),
-        NEXT => crate::media::send(crate::media::Action::Next),
+        ADD_WIDGET => show_picker(
+            window,
+            Picker {
+                active: true,
+                ..Picker::default()
+            },
+        ),
+        PICKER_BACK => {
+            let picker = PICKER.get();
+            show_picker(
+                window,
+                if picker.zone_for.is_some() {
+                    Picker {
+                        zone_for: None,
+                        ..picker
+                    }
+                } else {
+                    Picker::default()
+                },
+            );
+        }
+        PICKER_DELETE => delete_picker(window),
+        MCP_TOGGLE => {
+            if let Err(error) = crate::mcp::set_enabled(!crate::mcp::enabled()) {
+                crate::clock::show_error("Could not change MCP access.", &error);
+            }
+            sync(window);
+        }
+        MCP_CONFIG => match crate::mcp::copy_config(window) {
+            Ok(()) => label(window, MCP_CONFIG, "Copied client config"),
+            Err(error) => crate::clock::show_error("Could not copy the MCP configuration.", &error),
+        },
         LEFT..=RIGHT => nudge(window, id, false),
         UNDO => undo(window),
-        CLOCK_ONE | CLOCK_TWO => {
-            match world_clock::choose(window, control(window, id), id - CLOCK_ONE) {
-                Ok(true) => {
-                    crate::clock::update_clock_names();
-                    sync(window);
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    crate::clock::show_error("Could not save the clock time zone.", &error)
-                }
-            }
-        }
         LIGHT | DARK => change_appearance(appearance::Appearance {
             light: id == LIGHT,
             ..appearance::current()
@@ -1107,6 +1269,7 @@ pub fn refresh_layout(window: HWND) {
 }
 
 fn switch_page(window: HWND, page: Page) {
+    PICKER.set(Picker::default());
     if PAGE.get() == page {
         return;
     }
@@ -1123,11 +1286,7 @@ fn switch_page(window: HWND, page: Page) {
 }
 
 fn editor_name(index: usize) -> String {
-    if index < 2 {
-        format!("Clock {}: {}", index + 1, world_clock::city(index))
-    } else {
-        widget_name(index)
-    }
+    widget_name(index)
 }
 
 fn sync_editor(window: HWND) {
@@ -1156,74 +1315,58 @@ fn sync_editor(window: HWND) {
     }
 }
 
-fn widget_library(window: HWND) {
-    use crate::clock::{self, ExtraWidget};
-    const SYSTEM: usize = world_clock::CITY_COUNT + 1;
-    const REMOVE: usize = SYSTEM + 1;
-    let command = unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return;
-        }
-        let flag = if clock::widget_slot_available() {
-            MF_ENABLED
-        } else {
-            MF_GRAYED
-        };
-        let clocks = CreatePopupMenu();
-        if !clocks.is_null() {
-            for zone in 0..world_clock::CITY_COUNT {
-                let label: Vec<u16> = world_clock::zone_city(zone)
-                    .encode_utf16()
-                    .chain([0])
-                    .collect();
-                AppendMenuW(clocks, MF_STRING, zone + 1, label.as_ptr());
-            }
-            if AppendMenuW(menu, MF_POPUP | flag, clocks as usize, w!("Clock")) == 0 {
-                DestroyMenu(clocks);
-            }
-        }
-        AppendMenuW(menu, MF_STRING | flag, SYSTEM, w!("System resources"));
-        if (clock::BUILTIN_COUNT..clock::WIDGET_COUNT).any(clock::widget_exists) {
-            AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        }
-        for index in
-            (clock::BUILTIN_COUNT..clock::WIDGET_COUNT).filter(|&index| clock::widget_exists(index))
-        {
-            let label: Vec<u16> = format!("Remove {}", widget_name(index))
-                .encode_utf16()
-                .chain([0])
-                .collect();
-            AppendMenuW(menu, MF_STRING, REMOVE + index, label.as_ptr());
-        }
-        let mut anchor = RECT::default();
-        GetWindowRect(control(window, ADD_WIDGET), &mut anchor);
-        let command = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY,
-            anchor.left,
-            anchor.bottom,
-            0,
-            window,
-            null(),
-        );
-        DestroyMenu(menu);
-        command as usize
-    };
-    let result = match command {
-        SYSTEM => clock::add_widget(ExtraWidget::System),
-        1..=world_clock::CITY_COUNT => clock::add_widget(ExtraWidget::Clock(command - 1)),
-        command if command >= REMOVE => {
-            layout_preview::cancel(window);
-            layout_preview::forget(command - REMOVE);
-            clock::remove_widget(command - REMOVE)
-        }
-        _ => return,
-    };
-    if let Err(error) = result {
-        clock::show_error("Could not change the widget library.", &error);
-    }
+fn show_picker(window: HWND, picker: Picker) {
+    PICKER.set(picker);
+    store_scroll(0);
     sync(window);
+    let id = if picker.zone_for.is_some() {
+        CITY_START
+    } else if picker.active {
+        TYPE_START
+    } else {
+        ADD_WIDGET
+    };
+    unsafe { SetFocus(control(window, id)) };
+}
+
+fn save_picker(window: HWND, kind: Kind, zone: Option<&str>) {
+    use crate::clock;
+    let result = if let Some(id) = PICKER.get().editing {
+        clock::get_widget(id).and_then(|widget| {
+            let mut settings = widget.settings;
+            settings.kind = kind;
+            settings.time_zone = zone.map(str::to_owned);
+            clock::update_widget(id, settings)
+        })
+    } else {
+        clock::add_widget(WidgetSettings::new(kind, zone))
+    };
+    match result {
+        Ok(_) => show_picker(window, Picker::default()),
+        Err(error) => clock::show_error("Could not save the widget.", &io::Error::other(error)),
+    }
+}
+
+fn delete_picker(window: HWND) {
+    let Some(id) = PICKER.get().editing else {
+        return;
+    };
+    if unsafe {
+        MessageBoxW(
+            window,
+            w!("Remove this widget from your desktop?"),
+            w!("DeskTiles"),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+        )
+    } == IDYES
+    {
+        match crate::clock::delete_widget(id) {
+            Ok(_) => show_picker(window, Picker::default()),
+            Err(error) => {
+                crate::clock::show_error("Could not delete the widget.", &io::Error::other(error))
+            }
+        }
+    }
 }
 
 fn choose_widget(window: HWND) {
@@ -1233,7 +1376,7 @@ fn choose_widget(window: HWND) {
             return;
         }
         let selected = layout_preview::selected();
-        for index in 0..WIDGETS.len() {
+        for index in 0..crate::clock::WIDGET_COUNT {
             if visibility() & (1 << index) == 0 {
                 continue;
             }
@@ -1262,7 +1405,7 @@ fn choose_widget(window: HWND) {
             null(),
         );
         DestroyMenu(menu);
-        if (1..=WIDGETS.len() as i32).contains(&chosen) {
+        if (1..=crate::clock::WIDGET_COUNT as i32).contains(&chosen) {
             layout_preview::select(chosen as usize - 1);
             sync_editor(window);
             repaint(window);
@@ -1423,7 +1566,8 @@ fn paint_button(window: HWND, hwnd: HWND, id: usize, dc: HDC, bounds: RECT) {
         selected,
         hovered: HOVER.get() == hwnd,
     };
-    if let Some(index) = WIDGETS.iter().position(|&widget| widget == id) {
+    if widgets().contains(&id) {
+        let index = id - WIDGET_START;
         controls::widget(
             dc,
             bounds,
@@ -1436,13 +1580,13 @@ fn paint_button(window: HWND, hwnd: HWND, id: usize, dc: HDC, bounds: RECT) {
         return;
     }
     let symbol = match id {
+        TYPE_START => Some(Symbol::Clock),
         DESKTOP => Some(Symbol::Desktop),
         LAYOUT => Some(Symbol::Layout),
         SETTINGS => Some(Symbol::Settings),
         EXIT => Some(Symbol::Quit),
         LIGHT => Some(Symbol::Light),
         DARK => Some(Symbol::Dark),
-        CLOCK_ONE | CLOCK_TWO => Some(Symbol::Clock),
         SHORTCUT => Some(Symbol::Pin),
         PICK => Some(Symbol::Layout),
         UNDO => Some(Symbol::Undo),
@@ -1464,6 +1608,7 @@ fn paint_button(window: HWND, hwnd: HWND, id: usize, dc: HDC, bounds: RECT) {
         DARK => "Dark".into(),
         EXIT if g.frame.compact => "Quit".into(),
         PICK => layout_preview::selected().map_or_else(|| "Select widget".to_owned(), editor_name),
+        id if edits().contains(&id) => "Edit".into(),
         UNDO => "Undo move".into(),
         SHORTCUT if text_of(hwnd) != "Shortcut created" => "Create shortcut".into(),
         LEFT..=RIGHT => String::new(),
@@ -1475,7 +1620,7 @@ fn paint_button(window: HWND, hwnd: HWND, id: usize, dc: HDC, bounds: RECT) {
         }
     } else if APPEARANCE.contains(&id) {
         controls::Role::Choice
-    } else if id == UPDATE || id == SHOW_WIDGETS {
+    } else if id == UPDATE || id == SHOW_WIDGETS || id == ADD_WIDGET {
         controls::Role::Primary
     } else {
         controls::Role::Secondary
@@ -1490,7 +1635,7 @@ fn paint_button(window: HWND, hwnd: HWND, id: usize, dc: HDC, bounds: RECT) {
             title: &title,
             symbol,
             role,
-            menu: matches!(id, PICK | CLOCK_ONE | CLOCK_TWO),
+            menu: id == PICK,
             lock: (id == LOCK).then(layout_locked),
         },
     );
@@ -1561,6 +1706,29 @@ fn paint(window: HWND) {
         let x = frame.content.x;
         let heading_top = frame.heading().y;
         match PAGE.get() {
+            Page::Desktop if PICKER.get().active => {
+                let picker = PICKER.get();
+                let title = if picker.zone_for.is_some() {
+                    "Time zone"
+                } else if picker.editing.is_some() {
+                    "Edit widget"
+                } else {
+                    "Add a widget"
+                };
+                heading(x, heading_top, TITLE, title);
+                let section = frame.widgets_heading();
+                heading(
+                    x,
+                    section.y,
+                    HEADING,
+                    if picker.zone_for.is_some() {
+                        "Cities"
+                    } else {
+                        "Widget types"
+                    },
+                );
+                panel(frame.widgets());
+            }
             Page::Desktop => {
                 heading(x, heading_top, TITLE, "Desktop");
                 let section = frame.widgets_heading();
@@ -1580,8 +1748,6 @@ fn paint(window: HWND) {
                 } else {
                     layout_preview::paint(dc, g.rect(frame.canvas(), true), g.dpi, p, style.accent);
                 }
-                let clocks = frame.clocks_heading();
-                heading(x, clocks.y, HEADING, "Clock time zones");
             }
             Page::Settings => {
                 heading(x, heading_top, TITLE, "Settings");
@@ -1647,6 +1813,17 @@ fn paint(window: HWND) {
                         );
                     }
                 }
+                let row = frame.mcp_panel();
+                panel(row);
+                heading(row.x + INSET, row.y + 12, HEADING, "AI connection · MCP");
+                text(
+                    Rect::new(row.x + INSET, row.y + 38, row.w - 2 * INSET, 42),
+                    if crate::mcp::enabled() {
+                        "Enabled. Connected local clients can add, edit, and delete widgets."
+                    } else {
+                        "Off. Enable access to let a local AI client manage your widgets."
+                    },
+                );
                 if PORTABLE.get() {
                     let row = frame.shortcut();
                     panel(row.bounds);
