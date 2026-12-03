@@ -25,6 +25,7 @@ use crate::{media, system_tile, world_clock};
 const EXIT: usize = 10;
 const MANAGE: usize = 11;
 const TIMER: usize = 1;
+const PAINT_RETRY: usize = 2;
 const TOGGLE_LOCK: usize = 12;
 const TILE_SIZE: i32 = 176;
 pub const WIDGET_COUNT: usize = 5;
@@ -267,6 +268,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_ERASEBKGND => return 1,
         WM_PAINT => paint_widget(window),
+        WM_TIMER if wparam == PAINT_RETRY => unsafe {
+            KillTimer(window, PAINT_RETRY);
+            InvalidateRect(window, null(), 0);
+        },
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_RBUTTONUP => show_menu(window),
         WM_CLOSE => unsafe { PostQuitMessage(0) },
@@ -521,28 +526,17 @@ pub fn buffered_paint(window: HWND, draw: impl FnOnce(HDC, RECT)) {
 fn paint_widget(window: HWND) {
     unsafe {
         let mut paint = PAINTSTRUCT::default();
-        let dc = BeginPaint(window, &mut paint);
-        if dc.is_null() {
-            return;
-        }
-        // Compositing the surface ourselves lets the glass background fade while
-        // text and artwork stay fully opaque. Fall back to whole-window alpha if
-        // the layered surface cannot be created.
-        if !paint_layered(window) {
-            SetLayeredWindowAttributes(window, 0, appearance::current().opacity, LWA_ALPHA);
-            paint_widget_contents(window, dc);
-        }
+        BeginPaint(window, &mut paint);
+        // Keep the last composited frame on failure and retry without changing
+        // the layered window mode.
+        let drawn = paint_layered(window);
         EndPaint(window, &paint);
+        if drawn {
+            KillTimer(window, PAINT_RETRY);
+        } else {
+            SetTimer(window, PAINT_RETRY, 250, None);
+        }
     }
-}
-
-fn paint_widget_contents(window: HWND, dc: HDC) {
-    let mut rect = RECT::default();
-    let palette = appearance::current().palette();
-    let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
-    unsafe { GetClientRect(window, &mut rect) };
-    paint_background(dc, rect, dpi, &palette);
-    paint_contents(window, dc, rect, &palette, dpi);
 }
 
 fn paint_background(dc: HDC, bounds: RECT, dpi: i32, palette: &appearance::Palette) {
@@ -608,12 +602,14 @@ fn paint_layered(window: HWND) -> bool {
         let palette = appearance::current().palette();
         let dpi = GetDpiForWindow(window).max(96) as i32;
         paint_background(screen, bounds, dpi, &palette);
+        GdiFlush();
 
         let length = (width * height * 4) as usize;
-        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), length);
-        let backdrop = pixels.to_vec();
+        let backdrop = std::slice::from_raw_parts(bits.cast::<u8>(), length).to_vec();
         paint_contents(window, screen, bounds, &palette, dpi);
 
+        GdiFlush();
+        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), length);
         composite(pixels, &backdrop, appearance::current().opacity);
 
         let size = SIZE {

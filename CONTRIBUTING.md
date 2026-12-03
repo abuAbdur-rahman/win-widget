@@ -15,6 +15,8 @@ cargo build --locked --release
 
 GitHub Actions checks the Windows build and compiles the NSIS installer. Checkout automation under `.vscode` is prohibited by repository policy. Keep editor settings outside tracked source.
 
+Delete the feature branch after its pull request merges. On GitHub, use **Delete branch** if automatic deletion is disabled.
+
 ## Testing a widget change
 
 - Verify visibility, layout lock, and drag positioning in the manager and on the desktop. Relaunch to confirm that the position persists.
