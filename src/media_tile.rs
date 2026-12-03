@@ -31,7 +31,7 @@ pub fn action_at_cursor(window: HWND) -> Option<Action> {
     media::with_track(|track| track.enabled[index].then_some(Action::ALL[index]))
 }
 
-pub fn paint(window: HWND, dc: HDC, palette: &Palette) {
+pub fn paint(window: HWND, dc: HDC, palette: &Palette, label: Option<&str>) {
     let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
     let s = |value| value * dpi / 96;
     let rect = |x, y, width, height| RECT {
@@ -59,7 +59,14 @@ pub fn paint(window: HWND, dc: HDC, palette: &Palette) {
                 palette.accent[media::INDEX],
             );
         }
-        draw_text(dc, s(142), s(29), s(11), palette.muted, "NOW PLAYING");
+        draw_text(
+            dc,
+            s(142),
+            s(29),
+            s(11),
+            palette.muted,
+            label.unwrap_or("NOW PLAYING"),
+        );
         let title = if track.title.is_empty() {
             "Nothing playing".to_owned()
         } else {

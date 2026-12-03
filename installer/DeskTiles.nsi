@@ -19,6 +19,7 @@ Page instfiles
 Var Stage
 Var PreviousExe
 Var PreviousUninstaller
+Var PreviousMcp
 Var PreviousProcess
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles"
 
@@ -56,6 +57,8 @@ Section "Install"
   IfErrors failed
   SetOverwrite try
   File /oname=desktiles.exe "${DESKTILES_BINARY}"
+  IfErrors failed
+  File "..\scripts\desktiles-mcp.py"
   IfErrors failed
   WriteUninstaller "$Stage\Uninstall.exe"
   IfErrors failed
@@ -102,16 +105,24 @@ Section "Install"
   StrCpy $PreviousExe 1
 
   backup_uninstaller:
-  IfFileExists "$INSTDIR\Uninstall.exe" 0 register_install
+  IfFileExists "$INSTDIR\Uninstall.exe" 0 backup_mcp
   Rename "$INSTDIR\Uninstall.exe" "$Stage\previous-uninstaller.exe"
   IfErrors restore_exe
   StrCpy $PreviousUninstaller 1
 
+  backup_mcp:
+  IfFileExists "$INSTDIR\desktiles-mcp.py" 0 register_install
+  Rename "$INSTDIR\desktiles-mcp.py" "$Stage\previous-mcp.py"
+  IfErrors restore_uninstaller
+  StrCpy $PreviousMcp 1
+
   register_install:
   Rename "$Stage\Uninstall.exe" "$INSTDIR\Uninstall.exe"
-  IfErrors restore_uninstaller
+  IfErrors restore_mcp
   Rename "$Stage\desktiles.exe" "$INSTDIR\desktiles.exe"
   IfErrors remove_uninstaller
+  Rename "$Stage\desktiles-mcp.py" "$INSTDIR\desktiles-mcp.py"
+  IfErrors remove_exe
   CreateShortcut "$SMPROGRAMS\DeskTiles.lnk" "$INSTDIR\desktiles.exe" "" "$INSTDIR\desktiles.exe" 0
   IfErrors rollback_install
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "DeskTiles"
@@ -128,6 +139,9 @@ Section "Install"
   Goto done
 
   rollback_install:
+  ClearErrors
+  Delete "$INSTDIR\desktiles-mcp.py"
+  IfErrors restore_failed
   StrCmp $PreviousExe 1 remove_exe
   Delete "$SMPROGRAMS\DeskTiles.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
@@ -139,6 +153,12 @@ Section "Install"
   remove_uninstaller:
   ClearErrors
   Delete "$INSTDIR\Uninstall.exe"
+  IfErrors restore_failed
+
+  restore_mcp:
+  ClearErrors
+  StrCmp $PreviousMcp 1 0 restore_uninstaller
+  Rename "$Stage\previous-mcp.py" "$INSTDIR\desktiles-mcp.py"
   IfErrors restore_failed
 
   restore_uninstaller:
@@ -179,6 +199,8 @@ Function RemoveStage
   SetOutPath "$TEMP"
   Delete "$Stage\desktiles.exe"
   Delete "$Stage\Uninstall.exe"
+  Delete "$Stage\desktiles-mcp.py"
+  Delete "$Stage\previous-mcp.py"
   Delete "$Stage\previous.exe"
   Delete "$Stage\previous-uninstaller.exe"
   RMDir "$Stage"
@@ -190,6 +212,10 @@ Section "Uninstall"
   ClearErrors
   Delete "$INSTDIR\desktiles.exe"
   IfErrors uninstall_busy
+  IfFileExists "$INSTDIR\desktiles-mcp.py" 0 uninstall_shortcut
+  Delete "$INSTDIR\desktiles-mcp.py"
+  IfErrors uninstall_failed
+  uninstall_shortcut:
   Delete "$SMPROGRAMS\DeskTiles.lnk"
   IfErrors uninstall_failed
   ; Remove the Installed Apps entry first. If that fails, keep the uninstaller

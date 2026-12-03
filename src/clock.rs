@@ -1,8 +1,8 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io;
 
 use chrono::{DateTime, Utc};
-use chrono_tz::Africa::Lagos;
+use chrono_tz::Tz;
 use std::ptr::{null, null_mut};
 use std::time::SystemTime;
 
@@ -20,6 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
 use crate::appearance::{self, Appearance};
+use crate::widgets::{Kind, Settings, Store, Widget};
 use crate::{media, system_tile, world_clock};
 
 const EXIT: usize = 100;
@@ -28,31 +29,7 @@ const TIMER: usize = 1;
 const PAINT_RETRY: usize = 2;
 const TOGGLE_LOCK: usize = 102;
 const TILE_SIZE: i32 = 176;
-pub const BUILTIN_COUNT: usize = 5;
-pub const WIDGET_COUNT: usize = 8;
-const EXTRA_COUNT: usize = WIDGET_COUNT - BUILTIN_COUNT;
-
-#[derive(Clone, Copy)]
-pub enum ExtraWidget {
-    Clock(usize),
-    System,
-}
-
-impl ExtraWidget {
-    fn setting(self) -> &'static str {
-        match self {
-            Self::Clock(zone) => world_clock::zone_name(zone),
-            Self::System => "system",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        if value == "system" {
-            return Some(Self::System);
-        }
-        world_clock::zone_index(value).map(Self::Clock)
-    }
-}
+pub const WIDGET_COUNT: usize = crate::widgets::CAPACITY;
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -71,20 +48,9 @@ struct Drag {
     cursor: POINT,
     origin: POINT,
 }
-pub const LABELS: [windows_sys::core::PCWSTR; WIDGET_COUNT] = [
-    w!("Lagos clock"),
-    w!("Toronto clock"),
-    w!("Lagos date"),
-    w!("Now playing"),
-    w!("System"),
-    w!(""),
-    w!(""),
-    w!(""),
-];
-
 thread_local! {
     static PREVIEW_OPACITY: Cell<Option<u8>> = const { Cell::new(None) };
-    static EXTRA: Cell<[Option<ExtraWidget>; EXTRA_COUNT]> = const { Cell::new([None; EXTRA_COUNT]) };
+    static STORE: RefCell<Store> = RefCell::new(Store::default());
     static WINDOWS: Cell<[HWND; WIDGET_COUNT]> = const { Cell::new([null_mut(); WIDGET_COUNT]) };
     static HOVERED: Cell<HWND> = const { Cell::new(null_mut()) };
     static LAST_MINUTE: Cell<i64> = const { Cell::new(i64::MIN) };
@@ -92,7 +58,7 @@ thread_local! {
     static MANAGER: Cell<HWND> = const { Cell::new(null_mut()) };
     static LAYOUT: Cell<Layout> = const { Cell::new(DEFAULT_LAYOUT) };
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
-    static VISIBLE: Cell<u8> = const { Cell::new(0b111) };
+
 }
 
 pub fn run() -> io::Result<()> {
@@ -119,6 +85,7 @@ pub fn run() -> io::Result<()> {
     } else {
         run_widgets()
     };
+    crate::mcp::shutdown();
     unsafe { CloseHandle(instance_lock) };
     result
 }
@@ -140,11 +107,11 @@ fn run_widgets() -> io::Result<()> {
         }
 
         let mut windows = [null_mut(); WIDGET_COUNT];
-        for (window, label) in windows.iter_mut().zip(LABELS) {
+        for window in &mut windows {
             *window = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 class,
-                label,
+                w!("DeskTiles widget"),
                 WS_POPUP,
                 0,
                 0,
@@ -161,21 +128,15 @@ fn run_widgets() -> io::Result<()> {
         }
 
         WINDOWS.set(windows);
-        VISIBLE.set(load_visibility());
         LAYOUT.set(load_layout());
         load_appearance();
         world_clock::load();
-        if let Ok(data) = settings_path("extra-widgets").and_then(std::fs::read_to_string) {
-            let mut lines = data.lines();
-            EXTRA.set(std::array::from_fn(|_| {
-                lines.next().and_then(ExtraWidget::parse)
-            }));
-        }
-        update_clock_names();
-        media::set_visible(VISIBLE.get() & (1 << media::INDEX) != 0);
+        STORE.replace(load_widgets()?);
         for (index, window) in windows.into_iter().enumerate() {
             position_widget(window, index);
         }
+        update_runtime_widgets();
+        crate::mcp::restore();
         refresh_appearance();
         update_desktop();
         if SetTimer(windows[0], TIMER, 250, None) == 0 {
@@ -228,10 +189,15 @@ unsafe extern "system" fn window_proc(
                     finish_drag(drag.window);
                 }
             }
+            crate::mcp::dispatch();
             update_desktop();
             refresh_hover();
             if media::poll() {
-                unsafe { InvalidateRect(WINDOWS.get()[media::INDEX], null(), 0) };
+                for (index, window) in WINDOWS.get().into_iter().enumerate() {
+                    if is_media(index) {
+                        unsafe { InvalidateRect(window, null(), 0) };
+                    }
+                }
             }
             let second = DateTime::<Utc>::from(SystemTime::now()).timestamp();
             let minute = second.div_euclid(60);
@@ -240,7 +206,7 @@ unsafe extern "system" fn window_proc(
                 crate::manager::refresh_layout(MANAGER.get());
                 for (index, window) in windows.into_iter().enumerate() {
                     if !is_system(index)
-                        && index != media::INDEX
+                        && !is_media(index)
                         && unsafe { IsWindowVisible(window) } != 0
                     {
                         unsafe { InvalidateRect(window, null(), 0) };
@@ -340,7 +306,7 @@ fn work_area(point: POINT) -> RECT {
 }
 
 fn tile_size(index: usize, dpi: i32) -> (i32, i32) {
-    let width = if index == media::INDEX || is_system(index) {
+    let width = if is_media(index) || is_system(index) {
         2 * TILE_SIZE + 12
     } else {
         TILE_SIZE
@@ -375,28 +341,17 @@ fn position_widget(window: HWND, index: usize) {
     let (square, _) = tile_size(0, dpi);
     let gap = 12 * dpi / 96;
     let margin = 24 * dpi / 96;
-    let saved = LAYOUT.get().positions[index];
+    let saved = widget(index)
+        .and_then(|widget| widget.settings.position)
+        .map(|[x, y]| POINT { x, y });
     let area = work_area(saved.unwrap_or_default());
     let rows = ((area.bottom - area.top - margin + gap) / (height + gap)).max(1);
-    let wide_tile = index == media::INDEX || is_system(index);
     let index = index as i32;
-    let (column, row) = if index >= BUILTIN_COUNT as i32 {
-        let offset = index - BUILTIN_COUNT as i32;
-        (
-            4 + 2 * (offset / rows) + i32::from(!wide_tile),
-            offset % rows,
-        )
-    } else if index < media::INDEX as i32 {
-        (index / rows, index % rows)
-    } else {
-        let wide = index - media::INDEX as i32;
-        (
-            (media::INDEX as i32 + rows - 1) / rows + 2 * (wide / rows),
-            wide % rows,
-        )
-    };
+    let column = index / rows;
+    let row = index % rows;
+    let step = 2 * (square + gap);
     let point = saved.unwrap_or(POINT {
-        x: area.right - width - margin - column * (square + gap),
+        x: area.right - width - margin - column * step,
         y: area.top + margin + row * (height + gap),
     });
     place_widget(window, point, area, (width, height));
@@ -467,12 +422,13 @@ fn finish_drag(window: HWND) {
     if let Some(index) = widget_index(window) {
         let mut bounds = RECT::default();
         if unsafe { GetWindowRect(window, &mut bounds) } != 0 {
-            let mut layout = LAYOUT.get();
-            layout.positions[index] = Some(POINT {
-                x: bounds.left,
-                y: bounds.top,
-            });
-            if save_layout(layout) {
+            if set_widget_position(
+                index,
+                POINT {
+                    x: bounds.left,
+                    y: bounds.top,
+                },
+            ) {
                 crate::manager::refresh_layout(MANAGER.get());
             } else {
                 position_widget(window, index);
@@ -706,6 +662,7 @@ fn paint_contents(window: HWND, dc: HDC, rect: RECT, palette: &appearance::Palet
         if !widget_exists(index) {
             return;
         }
+        let title = widget(index).and_then(|widget| widget.settings.title);
         let icon = widget_icon(index);
         let accent = palette.accent[icon];
         if HOVERED.get() == window {
@@ -726,22 +683,23 @@ fn paint_contents(window: HWND, dc: HDC, rect: RECT, palette: &appearance::Palet
                 layout_locked(),
             );
         }
-        match index {
-            media::INDEX => {
-                crate::media_tile::paint(window, dc, palette);
+        match kind(index) {
+            Some(Kind::NowPlaying) => {
+                crate::media_tile::paint(window, dc, palette, title.as_deref());
                 return;
             }
-            _ if is_system(index) => {
-                system_tile::paint(dc, palette, dpi);
+            Some(Kind::System) => {
+                system_tile::paint(dc, palette, dpi, title.as_deref());
                 return;
             }
             _ => {}
         }
         let now = DateTime::<Utc>::from(SystemTime::now());
-        let (label, value, size) = if index == 2 {
-            let time = now.with_timezone(&Lagos);
+        let is_date = kind(index) == Some(Kind::Date);
+        let (label, value, size) = if is_date {
+            let time = now.with_timezone(&zone(index));
             (
-                time.format("%A  ·  LAGOS").to_string(),
+                format!("{}  ·  {}", time.format("%A"), city(index)),
                 time.format("%d %b %Y").to_string(),
                 20,
             )
@@ -752,8 +710,15 @@ fn paint_contents(window: HWND, dc: HDC, rect: RECT, palette: &appearance::Palet
         crate::icons::draw_widget_icon(dc, icon, scale(18), scale(18), scale(27), accent);
         let center = rect.right / 2;
         let alignment = SetTextAlign(dc, TA_CENTER);
-        draw_text(dc, center, scale(60), scale(13), palette.muted, &label);
-        let value_top = if index == 2 { 88 } else { 77 };
+        draw_text(
+            dc,
+            center,
+            scale(60),
+            scale(13),
+            palette.muted,
+            title.as_deref().unwrap_or(&label),
+        );
+        let value_top = if is_date { 88 } else { 77 };
         draw_display(
             dc,
             center,
@@ -913,15 +878,18 @@ fn show_menu(window: HWND) {
 }
 
 pub fn widget_name(index: usize) -> String {
-    match index {
-        0 | 1 => format!("{} clock", world_clock::city(index)),
-        2 => "Lagos date".into(),
-        3 => "Now Playing".into(),
-        _ => match extra_widget(index) {
-            Some(ExtraWidget::Clock(zone)) => format!("{} clock", world_clock::zone_city(zone)),
-            _ => "System".into(),
-        },
-    }
+    let Some(widget) = widget(index) else {
+        return String::new();
+    };
+    widget
+        .settings
+        .title
+        .unwrap_or_else(|| match widget.settings.kind {
+            Kind::Clock => format!("{} clock", city(index)),
+            Kind::Date => format!("{} date", city(index)),
+            Kind::NowPlaying => "Now Playing".into(),
+            Kind::System => "System Resources".into(),
+        })
 }
 
 pub fn update_clock_names() {
@@ -1010,118 +978,245 @@ pub fn set_widget_position(index: usize, position: POINT) -> bool {
     if layout_locked() {
         return false;
     }
-    let mut layout = LAYOUT.get();
-    layout.positions[index] = Some(position);
-    if save_layout(layout) {
-        position_widget(WINDOWS.get()[index], index);
-        true
-    } else {
-        false
+    let Some(widget) = widget(index) else {
+        return false;
+    };
+    let mut settings = widget.settings;
+    settings.position = Some([position.x, position.y]);
+    match update_widget(widget.id, settings) {
+        Ok(_) => true,
+        Err(error) => {
+            show_error(
+                "Could not save the widget position.",
+                &io::Error::other(error),
+            );
+            false
+        }
     }
 }
 
-fn extra_widget(index: usize) -> Option<ExtraWidget> {
-    let slot = index.checked_sub(BUILTIN_COUNT)?;
-    EXTRA.get().get(slot).copied().flatten()
+pub fn widget(index: usize) -> Option<Widget> {
+    STORE.with_borrow(|store| store.slots.get(index).cloned().flatten())
 }
 
 pub fn widget_exists(index: usize) -> bool {
-    index < BUILTIN_COUNT || extra_widget(index).is_some()
+    STORE.with_borrow(|store| store.slots.get(index).is_some_and(Option::is_some))
+}
+
+pub fn kind(index: usize) -> Option<Kind> {
+    STORE.with_borrow(|store| {
+        store
+            .slots
+            .get(index)?
+            .as_ref()
+            .map(|widget| widget.settings.kind)
+    })
+}
+
+fn is_media(index: usize) -> bool {
+    kind(index) == Some(Kind::NowPlaying)
+}
+fn is_system(index: usize) -> bool {
+    kind(index) == Some(Kind::System)
 }
 
 pub fn widget_icon(index: usize) -> usize {
-    match extra_widget(index) {
-        Some(ExtraWidget::Clock(_)) => 1,
-        Some(ExtraWidget::System) => system_tile::INDEX,
-        None => index.min(BUILTIN_COUNT - 1),
+    match kind(index) {
+        Some(Kind::Clock) if index == 0 => 0,
+        Some(Kind::Clock) => 1,
+        Some(Kind::Date) => 2,
+        Some(Kind::NowPlaying) => 3,
+        Some(Kind::System) | None => 4,
     }
 }
 
-pub fn is_system(index: usize) -> bool {
-    index == system_tile::INDEX || matches!(extra_widget(index), Some(ExtraWidget::System))
+fn zone(index: usize) -> Tz {
+    widget(index)
+        .and_then(|widget| widget.settings.time_zone)
+        .and_then(|zone| zone.parse().ok())
+        .unwrap_or(chrono_tz::UTC)
+}
+
+fn city(index: usize) -> String {
+    let zone = zone(index);
+    zone.name()
+        .rsplit('/')
+        .next()
+        .unwrap_or(zone.name())
+        .replace('_', " ")
 }
 
 pub fn clock_display(index: usize, now: DateTime<Utc>) -> (String, String) {
-    match extra_widget(index) {
-        Some(ExtraWidget::Clock(zone)) => world_clock::display_zone(zone, now),
-        _ => world_clock::display(index, now),
-    }
+    let local = now.with_timezone(&zone(index));
+    (
+        format!("{}  ·  {}", city(index), local.format("%Z")),
+        local.format("%H:%M").to_string(),
+    )
 }
 
-pub fn widget_slot_available() -> bool {
-    EXTRA.get().iter().any(Option::is_none)
+pub fn list_widgets() -> Vec<Widget> {
+    STORE.with_borrow(|store| store.slots.iter().flatten().cloned().collect())
 }
 
-fn save_extra(widgets: [Option<ExtraWidget>; EXTRA_COUNT]) -> io::Result<()> {
-    let data = widgets
-        .map(|widget| widget.map_or("-", ExtraWidget::setting))
-        .join("\n");
-    write_setting("extra-widgets", data.as_bytes())?;
-    EXTRA.set(widgets);
-    Ok(())
+pub fn get_widget(id: u64) -> Result<Widget, String> {
+    STORE.with_borrow(|store| {
+        store.index(id).and_then(|index| {
+            store.slots[index]
+                .clone()
+                .ok_or_else(|| "Widget not found.".into())
+        })
+    })
 }
 
-pub fn add_widget(widget: ExtraWidget) -> io::Result<()> {
-    let mut widgets = EXTRA.get();
-    let slot = widgets
-        .iter()
-        .position(Option::is_none)
-        .ok_or_else(|| io::Error::other("Remove an added widget before adding another."))?;
-    let index = BUILTIN_COUNT + slot;
-    let mut layout = LAYOUT.get();
-    layout.positions[index] = None;
-    if !save_layout(layout) {
-        return Err(io::Error::other("Could not free the widget position."));
-    }
-    let next = VISIBLE.get() | (1 << index);
-    save_visibility(next)?;
-    widgets[slot] = Some(widget);
-    save_extra(widgets)?;
-    VISIBLE.set(next);
-    let window = WINDOWS.get()[index];
-    position_widget(window, index);
+fn update_runtime_widgets() {
+    media::set_visible(
+        (0..WIDGET_COUNT).any(|index| is_media(index) && visibility() & (1 << index) != 0),
+    );
     update_clock_names();
     update_desktop();
-    unsafe { InvalidateRect(window, null(), 0) };
+}
+
+fn persist_widgets(store: Store) -> Result<(), String> {
+    let data = serde_json::to_vec(&store).map_err(|error| error.to_string())?;
+    write_setting("widgets.json", &data).map_err(|error| error.to_string())?;
+    STORE.replace(store);
     Ok(())
 }
 
-pub fn remove_widget(index: usize) -> io::Result<()> {
-    if extra_widget(index).is_none() {
-        return Ok(());
+pub fn add_widget(settings: Settings) -> Result<Widget, String> {
+    if settings.position.is_some() && layout_locked() {
+        return Err("Unlock the desktop layout before setting a position.".into());
     }
-    let mut widgets = EXTRA.get();
-    widgets[index - BUILTIN_COUNT] = None;
-    save_extra(widgets)?;
-    update_desktop();
-    Ok(())
+    let mut store = STORE.with_borrow(Clone::clone);
+    let widget = store.add(settings)?;
+    let index = store.index(widget.id)?;
+    persist_widgets(store)?;
+    position_widget(WINDOWS.get()[index], index);
+    update_runtime_widgets();
+    Ok(widget)
 }
 
-pub fn visibility() -> u8 {
-    VISIBLE.get()
-        & (0..WIDGET_COUNT).fold(0, |mask, index| {
-            mask | (u8::from(widget_exists(index)) << index)
-        })
+pub fn update_widget(id: u64, settings: Settings) -> Result<Widget, String> {
+    settings.validate()?;
+    let mut store = STORE.with_borrow(Clone::clone);
+    let index = store.index(id)?;
+    let previous = store.slots[index].as_ref().ok_or("Widget not found.")?;
+    if previous.settings.position != settings.position && layout_locked() {
+        return Err("Unlock the desktop layout before changing a position.".into());
+    }
+    let reposition =
+        previous.settings.position != settings.position || previous.settings.kind != settings.kind;
+    let widget = Widget { id, settings };
+    store.slots[index] = Some(widget.clone());
+    persist_widgets(store)?;
+    if reposition {
+        position_widget(WINDOWS.get()[index], index);
+    }
+    update_runtime_widgets();
+    Ok(widget)
+}
+
+pub fn delete_widget(id: u64) -> Result<Widget, String> {
+    let mut store = STORE.with_borrow(Clone::clone);
+    let index = store.index(id)?;
+    let widget = store.slots[index].take().ok_or("Widget not found.")?;
+    persist_widgets(store)?;
+    crate::layout_preview::forget(index);
+    update_runtime_widgets();
+    Ok(widget)
+}
+
+pub fn visibility() -> u16 {
+    STORE.with_borrow(|store| {
+        store
+            .slots
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (index, widget)| {
+                mask | (u16::from(
+                    widget
+                        .as_ref()
+                        .is_some_and(|widget| widget.settings.visible),
+                ) << index)
+            })
+    })
 }
 
 pub fn toggle_widget(index: usize) {
-    if !widget_exists(index) {
-        return;
-    }
-    let next = VISIBLE.get() ^ (1 << index);
-    match save_visibility(next) {
-        Ok(()) => {
-            VISIBLE.set(next);
-            if index == media::INDEX {
-                media::set_visible(next & (1 << index) != 0);
-            }
-            if is_system(index) {
-                system_tile::reset_cpu();
-            }
-            update_desktop();
+    if let Some(widget) = widget(index) {
+        let mut settings = widget.settings;
+        settings.visible = !settings.visible;
+        if let Err(error) = update_widget(widget.id, settings) {
+            show_error(
+                "Could not save widget visibility.",
+                &io::Error::other(error),
+            );
         }
-        Err(error) => show_error("Could not save widget visibility.", &error),
     }
+    crate::manager::sync(MANAGER.get());
+}
+
+fn load_widgets() -> io::Result<Store> {
+    match settings_path("widgets.json").and_then(std::fs::read) {
+        Ok(data) => {
+            let store: Store = serde_json::from_slice(&data)?;
+            store.validate().map_err(io::Error::other)?;
+            return Ok(store);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mask = settings_path("visibility")
+        .and_then(std::fs::read)
+        .ok()
+        .filter(|data| data.len() == 1)
+        .map_or(0b10111, |data| data[0]);
+    let legacy = settings_path("extra-widgets")
+        .and_then(std::fs::read_to_string)
+        .unwrap_or_default();
+    let mut entries = [
+        Some(Settings::new(
+            Kind::Clock,
+            Some(world_clock::selected_zone(0)),
+        )),
+        Some(Settings::new(
+            Kind::Clock,
+            Some(world_clock::selected_zone(1)),
+        )),
+        Some(Settings::new(Kind::Date, Some("Africa/Lagos"))),
+        Some(Settings::new(Kind::NowPlaying, None)),
+        Some(Settings::new(Kind::System, None)),
+    ]
+    .into_iter()
+    .chain(legacy.lines().take(3).map(|line| {
+        if line == "system" {
+            Some(Settings::new(Kind::System, None))
+        } else if line.parse::<Tz>().is_ok() {
+            Some(Settings::new(Kind::Clock, Some(line)))
+        } else {
+            None
+        }
+    }));
+    let positions = LAYOUT.get().positions;
+    let mut store = Store::default();
+    for (index, entry) in entries.by_ref().enumerate() {
+        if let Some(mut settings) = entry {
+            settings.visible = mask & (1 << index) != 0;
+            settings.position = positions[index].map(|p| [p.x, p.y]);
+            store.slots[index] = Some(Widget {
+                id: index as u64 + 1,
+                settings,
+            });
+        }
+    }
+    store.next_id = 9;
+    // Persist migration before the controls can make changes.
+    let data = serde_json::to_vec(&store)?;
+    write_setting("widgets.json", &data)?;
+    Ok(store)
+}
+
+pub fn sync_manager() {
     crate::manager::sync(MANAGER.get());
 }
 
@@ -1159,7 +1254,7 @@ fn refresh_hover() {
 }
 
 fn media_action(window: HWND) -> Option<media::Action> {
-    if widget_index(window) != Some(media::INDEX) || DRAG.get().is_some() {
+    if !widget_index(window).is_some_and(is_media) || DRAG.get().is_some() {
         return None;
     }
     crate::media_tile::action_at_cursor(window)
@@ -1234,21 +1329,6 @@ pub fn settings_path(name: &str) -> io::Result<std::path::PathBuf> {
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is unavailable"))?;
     Ok(std::path::PathBuf::from(local).join("DeskTiles").join(name))
-}
-
-fn load_visibility() -> u8 {
-    settings_path("visibility")
-        .and_then(std::fs::read)
-        .ok()
-        .and_then(|bytes| match bytes.as_slice() {
-            [mask] => Some(*mask),
-            _ => None,
-        })
-        .unwrap_or(0b1_0111)
-}
-
-fn save_visibility(mask: u8) -> io::Result<()> {
-    write_setting("visibility", &[mask])
 }
 
 pub fn write_setting(name: &str, data: &[u8]) -> io::Result<()> {

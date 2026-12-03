@@ -94,6 +94,8 @@ pub struct Editor {
 
 pub struct Frame {
     pub widget_count: i32,
+    pub editing: bool,
+    pub playback: bool,
     pub width: i32,
     pub height: i32,
     pub rail: i32,
@@ -143,6 +145,8 @@ impl Frame {
         );
         Self {
             widget_count: 5,
+            editing: false,
+            playback: false,
             width,
             height,
             rail,
@@ -199,13 +203,25 @@ impl Frame {
         Rect::new(self.content.right() - 132, PAD, 132, CONTROL)
     }
 
-    pub fn media_controls(&self) -> Rect {
-        Rect::new(
-            self.content.x,
-            self.widgets().bottom() + GAP,
-            self.content.w,
-            CONTROL,
-        )
+    pub fn picker_choice(&self, index: usize) -> Rect {
+        let row = self.widget((index / 2) as i32);
+        let cell = row.segment((index % 2) as i32, 2);
+        Rect::new(cell.x, cell.y + 6, cell.w, cell.h - 12)
+    }
+
+    pub fn playback_buttons(&self) -> Rect {
+        let area = self.widgets();
+        Rect::new(area.x, area.bottom() + GAP, area.w, CONTROL)
+    }
+
+    pub fn picker_delete(&self) -> Rect {
+        let area = self.widgets();
+        let top = if self.playback {
+            self.playback_buttons().bottom()
+        } else {
+            area.bottom()
+        };
+        Rect::new(area.x, top + GAP, 144, CONTROL)
     }
 
     pub fn widgets_heading(&self) -> Rect {
@@ -277,24 +293,6 @@ impl Frame {
     pub fn show_widgets(&self) -> Rect {
         let r = self.canvas();
         Rect::new(r.x + INSET, r.bottom() - INSET - CONTROL, 144, CONTROL)
-    }
-
-    pub fn clocks(&self) -> Rect {
-        Rect::new(
-            self.content.x,
-            self.canvas().bottom() + CLOCK_GAP,
-            self.content.w.min(520),
-            CONTROL,
-        )
-    }
-
-    pub fn clocks_heading(&self) -> Rect {
-        Rect::new(
-            self.content.x,
-            self.clocks().y - EYEBROW - GAP,
-            self.content.w,
-            EYEBROW,
-        )
     }
 
     pub fn appearance_heading(&self) -> Rect {
@@ -392,6 +390,25 @@ impl Frame {
         }
     }
 
+    pub fn mcp_panel(&self) -> Rect {
+        let top = if self.portable {
+            self.shortcut().bounds.bottom()
+        } else {
+            self.update().bounds.bottom()
+        };
+        Rect::new(self.content.x, top + SECTION, self.content.w, 142)
+    }
+
+    pub fn mcp_buttons(&self) -> Rect {
+        let panel = self.mcp_panel();
+        Rect::new(
+            panel.x + INSET,
+            panel.bottom() - INSET - CONTROL,
+            panel.w - 2 * INSET,
+            CONTROL,
+        )
+    }
+
     pub fn shortcut(&self) -> ActionRow {
         let b = Rect::new(
             self.content.x,
@@ -413,10 +430,10 @@ impl Frame {
 
     pub fn total_height(&self) -> i32 {
         let bottom = match self.page {
-            Page::Desktop => self.media_controls().bottom(),
-            Page::Layout => self.clocks().bottom(),
-            Page::Settings if self.portable => self.shortcut().bounds.bottom(),
-            Page::Settings => self.update().bounds.bottom(),
+            Page::Desktop if self.editing => self.picker_delete().bottom(),
+            Page::Desktop => self.widgets().bottom(),
+            Page::Layout => self.canvas().bottom(),
+            Page::Settings => self.mcp_panel().bottom(),
         };
         bottom + PAD
     }
@@ -453,11 +470,12 @@ mod tests {
     }
 
     #[test]
-    fn added_widget_and_transport_rows_are_reachable() {
+    fn added_widget_rows_are_reachable() {
         let mut frame = Frame::new(630, 384, Page::Desktop, true, false);
         frame.widget_count = 8;
+        frame.editing = true;
         let last = frame.widget(7);
-        let media = frame.media_controls();
+        let media = frame.picker_delete();
         assert!(last.bottom() < media.y);
         assert!(media.bottom() <= frame.height + frame.max_scroll());
     }
@@ -481,7 +499,6 @@ mod tests {
             frame.editor().pick.h,
             frame.editor().undo.h,
             frame.canvas().h.min(CONTROL),
-            frame.clocks().h,
         ];
         let settings = page_frame(Page::Settings, true);
         heights.extend([
@@ -509,8 +526,6 @@ mod tests {
             layout.editor().pick.y
         );
         assert_eq!(layout.editor().pick.bottom() + PAD, layout.canvas().y);
-        assert_eq!(layout.clocks().bottom() + PAD, layout.height);
-        assert_eq!(layout.clocks_heading().bottom() + GAP, layout.clocks().y);
 
         let settings = page_frame(Page::Settings, true);
         assert_eq!(

@@ -104,7 +104,7 @@ pub fn selected() -> Option<usize> {
     current
 }
 
-fn selection(mask: u8, current: Option<usize>) -> Option<usize> {
+fn selection(mask: u16, current: Option<usize>) -> Option<usize> {
     current
         .filter(|index| *index < WIDGET_COUNT && mask & (1 << index) != 0)
         .or_else(|| (0..WIDGET_COUNT).find(|index| mask & (1 << index) != 0))
@@ -343,12 +343,8 @@ pub fn paint(dc: HDC, canvas: RECT, dpi: i32, palette: &Palette, selection_color
             palette.accent[clock::widget_icon(index)],
         );
         if bounds.right - bounds.left >= px(38) && bounds.bottom - bounds.top >= px(35) {
-            let label = match index {
-                0 | 1 => clock::clock_display(index, now).1,
-                i if i >= clock::BUILTIN_COUNT && !clock::is_system(i) => {
-                    clock::clock_display(i, now).1
-                }
-                2 => "Date".into(),
+            let label = match clock::kind(index) {
+                Some(crate::widgets::Kind::Clock) => clock::clock_display(index, now).1,
                 _ => clock::widget_name(index),
             };
             draw_preview_label(

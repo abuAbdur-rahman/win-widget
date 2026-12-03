@@ -11,6 +11,8 @@ mod layout_preview;
 #[cfg(windows)]
 mod manager;
 #[cfg(windows)]
+mod mcp;
+#[cfg(windows)]
 mod media;
 #[cfg(windows)]
 mod media_tile;
@@ -20,6 +22,8 @@ mod shortcut;
 mod system_tile;
 #[cfg(windows)]
 mod update;
+#[cfg(windows)]
+mod widgets;
 #[cfg(windows)]
 mod world_clock;
 

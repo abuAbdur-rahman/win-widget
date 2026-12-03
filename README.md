@@ -67,7 +67,7 @@ Serve the repository root with a local static server to try [the early manager p
 
 ## Beta status
 
-Hands-on Windows validation is still needed for mixed-DPI dragging, Show Desktop, Explorer restart recovery, and live media controls. Background blur and MCP write controls remain pending. Update signatures verify downloads inside DeskTiles; they do not grant Windows publisher trust.
+Hands-on Windows validation is still needed for mixed-DPI dragging, Show Desktop, Explorer restart recovery, and live media controls. Background blur remains pending. Update signatures verify downloads inside DeskTiles; they do not grant Windows publisher trust.
 
 ## License
 
@@ -76,21 +76,20 @@ The source is publicly visible. The project has not yet selected an open-source 
 [releases]: https://github.com/abuAbdur-rahman/win-widget/releases
 [issues]: https://github.com/abuAbdur-rahman/win-widget/issues
 
-## Add widgets and connect a local AI client
+## Manage widgets and connect an AI client
 
-In **Desktop → Add widget**, choose a clock city or **System resources**. DeskTiles saves up to three added widgets alongside the original five. Toggle their visibility in the Desktop list, move them from Layout, or remove one from the Add widget menu to free its slot.
+In **Desktop → Add widget**, choose **Clock**, **Date**, **Now Playing**, or **System Resources**. Clock and date cards show an in-app city picker. Use **Edit** next to a widget to change its type or time zone, or remove it. The Desktop list controls visibility. Use Layout to move widgets. Playback controls live on the Now Playing widget.
 
-DeskTiles includes an optional, read-only MCP server for local clients. It uses Python 3 and standard input/output. Add this entry to your client’s MCP configuration and replace the script path with the absolute path in your checkout.
+Under **Settings → AI connection · MCP**, select **Enable MCP** and **Copy client config**. Paste the configuration into a local MCP client that supports stdio. The installed adapter needs Python 3 on PATH. When running a portable build, place `scripts/desktiles-mcp.py` beside `desktiles.exe`, or use its absolute path in the copied configuration. Keep DeskTiles running while the client uses its tools.
 
-```json
-{
-  "mcpServers": {
-    "desktiles": {
-      "command": "python",
-      "args": ["C:/path/to/win-widget/scripts/desktiles-mcp.py"]
-    }
-  }
-}
-```
+| Tool | Operation |
+| --- | --- |
+| `list_widgets` | List all widgets, including hidden widgets |
+| `get_widget` | Read one widget by its stable ID |
+| `create_widget` | Create any supported widget type |
+| `update_widget` | Patch type, visibility, title, time zone, or position |
+| `delete_widget` | Remove any widget, including widgets DeskTiles initially creates |
 
-The `list_widgets` tool reads saved widget types, time zones, and visibility. It works with DeskTiles closed and starts only when your MCP client launches it.
+Use an IANA time zone for clocks and dates. Positions are `[x, y]` in virtual-desktop pixels. Set `position` to `null` for automatic placement. Unlock Layout before changing positions through MCP. DeskTiles supports up to 16 widgets. Changes are saved and applied immediately.
+
+MCP starts disabled. Enabling it lets trusted local clients change the layout. The stdio adapter connects only to the DeskTiles loopback service using a per-run secret stored in your Windows user profile. Disable access from Settings to stop the service.

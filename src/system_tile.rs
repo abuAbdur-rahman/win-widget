@@ -12,8 +12,6 @@ use crate::appearance::Palette;
 use crate::clock::{draw_display, draw_text};
 use crate::icons::{draw_widget_icon, rounded_surface};
 
-pub const INDEX: usize = 4;
-
 #[derive(Clone, Copy, Default)]
 struct Metrics {
     cpu: Option<u32>,
@@ -27,6 +25,8 @@ thread_local! {
         Cell::new(Metrics { cpu: None, memory: None, disk: None })
     };
 }
+
+const INDEX: usize = 4;
 
 pub fn reset_cpu() {
     CPU_TIMES.set(None);
@@ -88,7 +88,7 @@ fn disk_usage() -> Option<u32> {
     percent(total.saturating_sub(free), total)
 }
 
-pub fn paint(dc: HDC, palette: &Palette, dpi: i32) {
+pub fn paint(dc: HDC, palette: &Palette, dpi: i32, label: Option<&str>) {
     let scale = |value| value * dpi / 96;
     let rect = |x, y, width, height| RECT {
         left: scale(x),
@@ -106,7 +106,14 @@ pub fn paint(dc: HDC, palette: &Palette, dpi: i32) {
         palette.edge,
     );
     draw_widget_icon(dc, INDEX, scale(24), scale(25), scale(22), accent);
-    draw_display(dc, scale(62), scale(18), scale(20), palette.text, "System");
+    draw_display(
+        dc,
+        scale(62),
+        scale(18),
+        scale(20),
+        palette.text,
+        label.unwrap_or("System"),
+    );
     draw_text(
         dc,
         scale(63),
