@@ -22,13 +22,37 @@ use windows_sys::w;
 use crate::appearance::{self, Appearance};
 use crate::{media, system_tile, world_clock};
 
-const EXIT: usize = 10;
-const MANAGE: usize = 11;
+const EXIT: usize = 100;
+const MANAGE: usize = 101;
 const TIMER: usize = 1;
 const PAINT_RETRY: usize = 2;
-const TOGGLE_LOCK: usize = 12;
+const TOGGLE_LOCK: usize = 102;
 const TILE_SIZE: i32 = 176;
-pub const WIDGET_COUNT: usize = 5;
+pub const BUILTIN_COUNT: usize = 5;
+pub const WIDGET_COUNT: usize = 8;
+const EXTRA_COUNT: usize = WIDGET_COUNT - BUILTIN_COUNT;
+
+#[derive(Clone, Copy)]
+pub enum ExtraWidget {
+    Clock(usize),
+    System,
+}
+
+impl ExtraWidget {
+    fn setting(self) -> &'static str {
+        match self {
+            Self::Clock(zone) => world_clock::zone_name(zone),
+            Self::System => "system",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        if value == "system" {
+            return Some(Self::System);
+        }
+        world_clock::zone_index(value).map(Self::Clock)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -53,9 +77,14 @@ pub const LABELS: [windows_sys::core::PCWSTR; WIDGET_COUNT] = [
     w!("Lagos date"),
     w!("Now playing"),
     w!("System"),
+    w!(""),
+    w!(""),
+    w!(""),
 ];
 
 thread_local! {
+    static PREVIEW_OPACITY: Cell<Option<u8>> = const { Cell::new(None) };
+    static EXTRA: Cell<[Option<ExtraWidget>; EXTRA_COUNT]> = const { Cell::new([None; EXTRA_COUNT]) };
     static WINDOWS: Cell<[HWND; WIDGET_COUNT]> = const { Cell::new([null_mut(); WIDGET_COUNT]) };
     static HOVERED: Cell<HWND> = const { Cell::new(null_mut()) };
     static LAST_MINUTE: Cell<i64> = const { Cell::new(i64::MIN) };
@@ -136,6 +165,12 @@ fn run_widgets() -> io::Result<()> {
         LAYOUT.set(load_layout());
         load_appearance();
         world_clock::load();
+        if let Ok(data) = settings_path("extra-widgets").and_then(std::fs::read_to_string) {
+            let mut lines = data.lines();
+            EXTRA.set(std::array::from_fn(|_| {
+                lines.next().and_then(ExtraWidget::parse)
+            }));
+        }
         update_clock_names();
         media::set_visible(VISIBLE.get() & (1 << media::INDEX) != 0);
         for (index, window) in windows.into_iter().enumerate() {
@@ -203,17 +238,25 @@ unsafe extern "system" fn window_proc(
             let windows = WINDOWS.get();
             if LAST_MINUTE.replace(minute) != minute {
                 crate::manager::refresh_layout(MANAGER.get());
-                for window in &windows[..media::INDEX] {
-                    if unsafe { IsWindowVisible(*window) } != 0 {
-                        unsafe { InvalidateRect(*window, null(), 0) };
+                for (index, window) in windows.into_iter().enumerate() {
+                    if !is_system(index)
+                        && index != media::INDEX
+                        && unsafe { IsWindowVisible(window) } != 0
+                    {
+                        unsafe { InvalidateRect(window, null(), 0) };
                     }
                 }
             }
             if LAST_SECOND.replace(second) != second
-                && visibility() & (1 << system_tile::INDEX) != 0
+                && (0..WIDGET_COUNT)
+                    .any(|index| is_system(index) && visibility() & (1 << index) != 0)
             {
                 system_tile::sample();
-                unsafe { InvalidateRect(windows[system_tile::INDEX], null(), 0) };
+                for (index, window) in windows.into_iter().enumerate() {
+                    if is_system(index) && visibility() & (1 << index) != 0 {
+                        unsafe { InvalidateRect(window, null(), 0) };
+                    }
+                }
             }
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
@@ -297,7 +340,7 @@ fn work_area(point: POINT) -> RECT {
 }
 
 fn tile_size(index: usize, dpi: i32) -> (i32, i32) {
-    let width = if index >= media::INDEX {
+    let width = if index == media::INDEX || is_system(index) {
         2 * TILE_SIZE + 12
     } else {
         TILE_SIZE
@@ -335,8 +378,15 @@ fn position_widget(window: HWND, index: usize) {
     let saved = LAYOUT.get().positions[index];
     let area = work_area(saved.unwrap_or_default());
     let rows = ((area.bottom - area.top - margin + gap) / (height + gap)).max(1);
+    let wide_tile = index == media::INDEX || is_system(index);
     let index = index as i32;
-    let (column, row) = if index < media::INDEX as i32 {
+    let (column, row) = if index >= BUILTIN_COUNT as i32 {
+        let offset = index - BUILTIN_COUNT as i32;
+        (
+            4 + 2 * (offset / rows) + i32::from(!wide_tile),
+            offset % rows,
+        )
+    } else if index < media::INDEX as i32 {
         (index / rows, index % rows)
     } else {
         let wide = index - media::INDEX as i32;
@@ -433,7 +483,7 @@ fn finish_drag(window: HWND) {
 
 fn update_desktop() {
     let windows = WINDOWS.get();
-    let visible = VISIBLE.get();
+    let visible = visibility();
     unsafe {
         let desktop = GetShellWindow();
         let desktop_ready = !desktop.is_null() && IsWindowVisible(desktop) != 0;
@@ -610,7 +660,13 @@ fn paint_layered(window: HWND) -> bool {
 
         GdiFlush();
         let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), length);
-        composite(pixels, &backdrop, appearance::current().opacity);
+        composite(
+            pixels,
+            &backdrop,
+            PREVIEW_OPACITY
+                .get()
+                .unwrap_or(appearance::current().opacity),
+        );
 
         let size = SIZE {
             cx: width,
@@ -647,7 +703,11 @@ fn paint_contents(window: HWND, dc: HDC, rect: RECT, palette: &appearance::Palet
         SetBkMode(dc, TRANSPARENT as i32);
         let scale = |pixels| pixels * dpi / 96;
         let index = widget_index(window).unwrap_or(0);
-        let accent = palette.accent[index];
+        if !widget_exists(index) {
+            return;
+        }
+        let icon = widget_icon(index);
+        let accent = palette.accent[icon];
         if HOVERED.get() == window {
             let button = RECT {
                 left: rect.right - scale(44),
@@ -671,7 +731,7 @@ fn paint_contents(window: HWND, dc: HDC, rect: RECT, palette: &appearance::Palet
                 crate::media_tile::paint(window, dc, palette);
                 return;
             }
-            system_tile::INDEX => {
+            _ if is_system(index) => {
                 system_tile::paint(dc, palette, dpi);
                 return;
             }
@@ -686,10 +746,10 @@ fn paint_contents(window: HWND, dc: HDC, rect: RECT, palette: &appearance::Palet
                 20,
             )
         } else {
-            let (label, time) = world_clock::display(index, now);
+            let (label, time) = clock_display(index, now);
             (label, time, 48)
         };
-        crate::icons::draw_widget_icon(dc, index, scale(18), scale(18), scale(27), accent);
+        crate::icons::draw_widget_icon(dc, icon, scale(18), scale(18), scale(27), accent);
         let center = rect.right / 2;
         let alignment = SetTextAlign(dc, TA_CENTER);
         draw_text(dc, center, scale(60), scale(13), palette.muted, &label);
@@ -807,8 +867,8 @@ fn show_menu(window: HWND) {
         if menu.is_null() {
             return;
         }
-        let visible = VISIBLE.get();
-        for index in 0..WIDGET_COUNT {
+        let visible = visibility();
+        for index in (0..WIDGET_COUNT).filter(|&index| widget_exists(index)) {
             let label: Vec<u16> = widget_name(index).encode_utf16().chain([0]).collect();
             let bit = 1 << index;
             let flags = if visible & bit != 0 {
@@ -857,19 +917,90 @@ pub fn widget_name(index: usize) -> String {
         0 | 1 => format!("{} clock", world_clock::city(index)),
         2 => "Lagos date".into(),
         3 => "Now Playing".into(),
-        _ => "System".into(),
+        _ => match extra_widget(index) {
+            Some(ExtraWidget::Clock(zone)) => format!("{} clock", world_clock::zone_city(zone)),
+            _ => "System".into(),
+        },
     }
 }
 
 pub fn update_clock_names() {
-    for (index, window) in WINDOWS.get().into_iter().take(2).enumerate() {
+    for (index, window) in WINDOWS.get().into_iter().enumerate() {
+        if !widget_exists(index) {
+            continue;
+        }
         let title: Vec<u16> = widget_name(index).encode_utf16().chain([0]).collect();
         unsafe { SetWindowTextW(window, title.as_ptr()) };
     }
     repaint_widgets();
 }
 
+pub fn nudge_target(bounds: RECT, dx: i32, dy: i32) -> POINT {
+    let mut target = POINT {
+        x: bounds.left + dx,
+        y: bounds.top + dy,
+    };
+    let current = unsafe { MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST) };
+    let area = work_area(POINT {
+        x: bounds.left,
+        y: bounds.top,
+    });
+    let center = POINT {
+        x: bounds.left + (bounds.right - bounds.left) / 2,
+        y: bounds.top + (bounds.bottom - bounds.top) / 2,
+    };
+    let probe = if dx > 0 && bounds.right >= area.right {
+        Some(POINT {
+            x: area.right,
+            ..center
+        })
+    } else if dx < 0 && bounds.left <= area.left {
+        Some(POINT {
+            x: area.left - 1,
+            ..center
+        })
+    } else if dy > 0 && bounds.bottom >= area.bottom {
+        Some(POINT {
+            y: area.bottom,
+            ..center
+        })
+    } else if dy < 0 && bounds.top <= area.top {
+        Some(POINT {
+            y: area.top - 1,
+            ..center
+        })
+    } else {
+        None
+    };
+    if let Some(probe) = probe {
+        let adjacent = unsafe { MonitorFromPoint(probe, MONITOR_DEFAULTTONULL) };
+        if adjacent != current && !adjacent.is_null() {
+            let area = work_area(probe);
+            target.x = if dx < 0 {
+                area.right - (bounds.right - bounds.left)
+            } else if dx > 0 {
+                area.left
+            } else {
+                target.x
+            };
+            target.y = if dy < 0 {
+                area.bottom - (bounds.bottom - bounds.top)
+            } else if dy > 0 {
+                area.top
+            } else {
+                target.y
+            };
+            target.x = target.x.clamp(area.left, area.right - 1);
+            target.y = target.y.clamp(area.top, area.bottom - 1);
+        }
+    }
+    target
+}
+
 pub fn widget_bounds(index: usize) -> Option<RECT> {
+    if !widget_exists(index) {
+        return None;
+    }
     let mut rect = RECT::default();
     let window = WINDOWS.get()[index];
     (unsafe { GetWindowRect(window, &mut rect) } != 0).then_some(rect)
@@ -889,19 +1020,102 @@ pub fn set_widget_position(index: usize, position: POINT) -> bool {
     }
 }
 
+fn extra_widget(index: usize) -> Option<ExtraWidget> {
+    let slot = index.checked_sub(BUILTIN_COUNT)?;
+    EXTRA.get().get(slot).copied().flatten()
+}
+
+pub fn widget_exists(index: usize) -> bool {
+    index < BUILTIN_COUNT || extra_widget(index).is_some()
+}
+
+pub fn widget_icon(index: usize) -> usize {
+    match extra_widget(index) {
+        Some(ExtraWidget::Clock(_)) => 1,
+        Some(ExtraWidget::System) => system_tile::INDEX,
+        None => index.min(BUILTIN_COUNT - 1),
+    }
+}
+
+pub fn is_system(index: usize) -> bool {
+    index == system_tile::INDEX || matches!(extra_widget(index), Some(ExtraWidget::System))
+}
+
+pub fn clock_display(index: usize, now: DateTime<Utc>) -> (String, String) {
+    match extra_widget(index) {
+        Some(ExtraWidget::Clock(zone)) => world_clock::display_zone(zone, now),
+        _ => world_clock::display(index, now),
+    }
+}
+
+pub fn widget_slot_available() -> bool {
+    EXTRA.get().iter().any(Option::is_none)
+}
+
+fn save_extra(widgets: [Option<ExtraWidget>; EXTRA_COUNT]) -> io::Result<()> {
+    let data = widgets
+        .map(|widget| widget.map_or("-", ExtraWidget::setting))
+        .join("\n");
+    write_setting("extra-widgets", data.as_bytes())?;
+    EXTRA.set(widgets);
+    Ok(())
+}
+
+pub fn add_widget(widget: ExtraWidget) -> io::Result<()> {
+    let mut widgets = EXTRA.get();
+    let slot = widgets
+        .iter()
+        .position(Option::is_none)
+        .ok_or_else(|| io::Error::other("Remove an added widget before adding another."))?;
+    let index = BUILTIN_COUNT + slot;
+    let mut layout = LAYOUT.get();
+    layout.positions[index] = None;
+    if !save_layout(layout) {
+        return Err(io::Error::other("Could not free the widget position."));
+    }
+    let next = VISIBLE.get() | (1 << index);
+    save_visibility(next)?;
+    widgets[slot] = Some(widget);
+    save_extra(widgets)?;
+    VISIBLE.set(next);
+    let window = WINDOWS.get()[index];
+    position_widget(window, index);
+    update_clock_names();
+    update_desktop();
+    unsafe { InvalidateRect(window, null(), 0) };
+    Ok(())
+}
+
+pub fn remove_widget(index: usize) -> io::Result<()> {
+    if extra_widget(index).is_none() {
+        return Ok(());
+    }
+    let mut widgets = EXTRA.get();
+    widgets[index - BUILTIN_COUNT] = None;
+    save_extra(widgets)?;
+    update_desktop();
+    Ok(())
+}
+
 pub fn visibility() -> u8 {
     VISIBLE.get()
+        & (0..WIDGET_COUNT).fold(0, |mask, index| {
+            mask | (u8::from(widget_exists(index)) << index)
+        })
 }
 
 pub fn toggle_widget(index: usize) {
-    let next = visibility() ^ (1 << index);
+    if !widget_exists(index) {
+        return;
+    }
+    let next = VISIBLE.get() ^ (1 << index);
     match save_visibility(next) {
         Ok(()) => {
             VISIBLE.set(next);
             if index == media::INDEX {
                 media::set_visible(next & (1 << index) != 0);
             }
-            if index == system_tile::INDEX {
+            if is_system(index) {
                 system_tile::reset_cpu();
             }
             update_desktop();
@@ -984,10 +1198,19 @@ pub fn change_appearance(value: Appearance) {
 /// Applies a background-opacity change without re-laying out the manager, so
 /// dragging the slider stays smooth.
 pub fn preview_opacity(opacity: u8) {
-    apply_appearance(Appearance {
-        opacity,
-        ..appearance::current()
-    });
+    PREVIEW_OPACITY.set(Some(opacity));
+    refresh_appearance();
+}
+
+pub fn commit_opacity(opacity: u8) {
+    let previewed = PREVIEW_OPACITY.replace(None).is_some();
+    let current = appearance::current();
+    if opacity != current.opacity {
+        apply_appearance(Appearance { opacity, ..current });
+    }
+    if previewed {
+        refresh_appearance();
+    }
 }
 
 fn apply_appearance(value: Appearance) {
@@ -1018,7 +1241,7 @@ fn load_visibility() -> u8 {
         .and_then(std::fs::read)
         .ok()
         .and_then(|bytes| match bytes.as_slice() {
-            [mask @ 0..=31] => Some(*mask),
+            [mask] => Some(*mask),
             _ => None,
         })
         .unwrap_or(0b1_0111)

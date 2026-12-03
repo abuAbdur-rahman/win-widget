@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
 use windows::Graphics::Imaging::*;
@@ -10,6 +10,37 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Playback,
 };
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+
+fn wait_for<T>(
+    ready: impl Fn() -> windows::core::Result<bool>,
+    cancel: impl FnOnce() -> windows::core::Result<()>,
+    result: impl FnOnce() -> windows::core::Result<T>,
+) -> windows::core::Result<T> {
+    let deadline = Instant::now() + Duration::from_millis(750);
+    loop {
+        if ready()? {
+            return result();
+        }
+        if Instant::now() >= deadline {
+            let _ = cancel();
+            return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                0x800705B4_u32 as i32,
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+macro_rules! wait {
+    ($operation:expr) => {{
+        let operation = $operation;
+        wait_for(
+            || operation.Status().map(|status| status.0 != 0),
+            || operation.Cancel(),
+            || operation.GetResults(),
+        )
+    }};
+}
 
 pub const INDEX: usize = 3;
 pub const ART_SIZE: u32 = 64;
@@ -41,7 +72,7 @@ struct Command {
 }
 
 struct Client {
-    commands: Sender<Command>,
+    commands: SyncSender<Command>,
     updates: Receiver<Track>,
     current: Track,
 }
@@ -59,7 +90,7 @@ pub fn set_visible(visible: bool) {
 }
 
 fn start() {
-    let (commands, command_rx) = mpsc::channel();
+    let (commands, command_rx) = mpsc::sync_channel(8);
     let (update_tx, updates) = mpsc::channel();
     if std::thread::Builder::new()
         .name("DeskTiles media".into())
@@ -98,7 +129,7 @@ pub fn poll() -> bool {
 pub fn send(action: Action) {
     CLIENT.with(|slot| {
         if let Some(client) = slot.borrow().as_ref() {
-            let _ = client.commands.send(Command {
+            let _ = client.commands.try_send(Command {
                 action,
                 generation: client.current.generation,
             });
@@ -122,7 +153,7 @@ fn run_session_loop(commands: Receiver<Command>, updates: Sender<Track>) {
     loop {
         if manager.is_none() {
             manager = Manager::RequestAsync()
-                .and_then(|request| request.join())
+                .and_then(|request| wait!(request))
                 .ok();
         }
         let session = manager
@@ -173,7 +204,7 @@ fn run_session_loop(commands: Receiver<Command>, updates: Sender<Track>) {
                         }
                         Action::Next => session.TrySkipNextAsync(),
                     };
-                    let _ = result.and_then(|operation| operation.join());
+                    let _ = result.and_then(|operation| wait!(operation));
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -190,7 +221,7 @@ fn read_track(
 ) -> Track {
     let properties = session
         .TryGetMediaPropertiesAsync()
-        .and_then(|request| request.join())
+        .and_then(|request| wait!(request))
         .ok();
     let mut track = Track {
         generation,
@@ -237,27 +268,25 @@ fn read_track(
 }
 
 fn artwork(properties: &Properties) -> windows::core::Result<Option<Vec<u8>>> {
-    let stream = properties.Thumbnail()?.OpenReadAsync()?.join()?;
+    let stream = wait!(properties.Thumbnail()?.OpenReadAsync()?)?;
     if stream.Size()? > 8 * 1024 * 1024 {
         return Ok(None);
     }
-    let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
+    let decoder = wait!(BitmapDecoder::CreateAsync(&stream)?)?;
     if u64::from(decoder.PixelWidth()?) * u64::from(decoder.PixelHeight()?) > 16_000_000 {
         return Ok(None);
     }
     let transform = BitmapTransform::new()?;
     transform.SetScaledWidth(ART_SIZE)?;
     transform.SetScaledHeight(ART_SIZE)?;
-    let bytes = decoder
-        .GetPixelDataTransformedAsync(
-            BitmapPixelFormat::Bgra8,
-            BitmapAlphaMode::Ignore,
-            &transform,
-            ExifOrientationMode::IgnoreExifOrientation,
-            ColorManagementMode::DoNotColorManage,
-        )?
-        .join()?
-        .DetachPixelData()?;
+    let bytes = wait!(decoder.GetPixelDataTransformedAsync(
+        BitmapPixelFormat::Bgra8,
+        BitmapAlphaMode::Ignore,
+        &transform,
+        ExifOrientationMode::IgnoreExifOrientation,
+        ColorManagementMode::DoNotColorManage,
+    )?)?
+    .DetachPixelData()?;
     Ok(
         (bytes.as_slice().len() == (ART_SIZE * ART_SIZE * 4) as usize)
             .then(|| bytes.as_slice().to_vec()),

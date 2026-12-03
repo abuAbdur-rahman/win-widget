@@ -2,8 +2,8 @@ name: Repository policy
 
 on:
   push:
-    branches: [main, now-playing]
-  pull_request_target:
+    branches: [main]
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
       - name: Inspect Git paths without checking out PR code
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}

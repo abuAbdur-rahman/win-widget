@@ -35,7 +35,7 @@ On Windows, have stable Rust, MSVC Build Tools and the Windows SDK installed, wi
 minisign -G -p <public-key-file> -s <private-key-file>
 ```
 
-Build a real setup and its update signature without a Windows certificate:
+From a clean checkout of the release tag, build setup and its update signature with the project’s existing key pair:
 
 ```powershell
 .\scripts\Build-SignedRelease.ps1 -UpdatePublicKey <public-key-file> -UpdatePrivateKey <private-key-file>

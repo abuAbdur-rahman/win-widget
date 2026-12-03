@@ -30,6 +30,8 @@ jobs:
         run: cargo +stable fmt --all -- --check
       - name: Lint
         run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo +stable test --locked
       - name: Build Windows executable
         env:
           DESKTILES_UPDATE_PUBLIC_KEY: ${{ vars.DESKTILES_UPDATE_PUBLIC_KEY }}
@@ -47,5 +49,9 @@ jobs:
             choco install nsis --version 3.11 -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          & $compiler installer/DeskTiles.nsi
+          $metadata = cargo +stable metadata --locked --no-deps --format-version 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (($metadata | ConvertFrom-Json).packages | Where-Object name -eq 'desktiles').version
+          if (!$version) { throw "Could not read the DeskTiles version." }
+          & $compiler "/DDESKTILES_VERSION=$version" installer/DeskTiles.nsi
           exit $LASTEXITCODE

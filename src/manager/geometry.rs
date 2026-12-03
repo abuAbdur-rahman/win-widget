@@ -93,6 +93,7 @@ pub struct Editor {
 }
 
 pub struct Frame {
+    pub widget_count: i32,
     pub width: i32,
     pub height: i32,
     pub rail: i32,
@@ -141,6 +142,7 @@ impl Frame {
             height - 2 * PAD,
         );
         Self {
+            widget_count: 5,
             width,
             height,
             rail,
@@ -153,7 +155,13 @@ impl Frame {
     }
 
     pub fn nav(&self, index: i32) -> Rect {
-        let top = if self.height < 300 { 48 } else { BRAND_TOP };
+        let top = if self.height < 240 {
+            4
+        } else if self.height < 300 {
+            38
+        } else {
+            BRAND_TOP
+        };
         Rect::new(
             GAP,
             top + (CONTROL + GAP) * index,
@@ -165,7 +173,7 @@ impl Frame {
     pub fn quit(&self) -> Rect {
         Rect::new(
             GAP,
-            self.height - CONTROL - PAD,
+            (self.height - CONTROL - PAD).max(self.nav(2).bottom() + GAP),
             self.rail - 2 * GAP,
             CONTROL,
         )
@@ -187,6 +195,19 @@ impl Frame {
         Rect::new(self.content.right() - 148, PAD, 148, CONTROL)
     }
 
+    pub fn add_widget(&self) -> Rect {
+        Rect::new(self.content.right() - 132, PAD, 132, CONTROL)
+    }
+
+    pub fn media_controls(&self) -> Rect {
+        Rect::new(
+            self.content.x,
+            self.widgets().bottom() + GAP,
+            self.content.w,
+            CONTROL,
+        )
+    }
+
     pub fn widgets_heading(&self) -> Rect {
         Rect::new(self.content.x, self.section_top(), self.content.w, EYEBROW)
     }
@@ -196,7 +217,7 @@ impl Frame {
             self.content.x,
             self.panel_top(),
             self.content.w,
-            5 * ROW + 2 * GAP,
+            self.widget_count * ROW + 2 * GAP,
         )
     }
 
@@ -392,7 +413,7 @@ impl Frame {
 
     pub fn total_height(&self) -> i32 {
         let bottom = match self.page {
-            Page::Desktop => self.widgets().bottom(),
+            Page::Desktop => self.media_controls().bottom(),
             Page::Layout => self.clocks().bottom(),
             Page::Settings if self.portable => self.shortcut().bounds.bottom(),
             Page::Settings => self.update().bounds.bottom(),
@@ -422,6 +443,23 @@ mod tests {
 
     fn page_frame(page: Page, portable: bool) -> Frame {
         Frame::new(908, 601, page, true, portable)
+    }
+
+    #[test]
+    fn compact_rail_keeps_quit_below_settings() {
+        let frame = Frame::new(630, 220, Page::Settings, true, false);
+        assert!(frame.quit().y >= frame.nav(2).bottom());
+        assert!(frame.quit().bottom() <= frame.height);
+    }
+
+    #[test]
+    fn added_widget_and_transport_rows_are_reachable() {
+        let mut frame = Frame::new(630, 384, Page::Desktop, true, false);
+        frame.widget_count = 8;
+        let last = frame.widget(7);
+        let media = frame.media_controls();
+        assert!(last.bottom() < media.y);
+        assert!(media.bottom() <= frame.height + frame.max_scroll());
     }
 
     #[test]

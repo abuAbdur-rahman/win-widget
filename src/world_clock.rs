@@ -7,7 +7,8 @@ use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CITIES: [(&str, Tz); 12] = [
+pub const CITY_COUNT: usize = 12;
+const CITIES: [(&str, Tz); CITY_COUNT] = [
     ("Lagos", chrono_tz::Africa::Lagos),
     ("Toronto", chrono_tz::America::Toronto),
     ("London", chrono_tz::Europe::London),
@@ -46,7 +47,23 @@ pub fn city(index: usize) -> &'static str {
 }
 
 pub fn display(index: usize, now: DateTime<Utc>) -> (String, String) {
-    let (name, zone) = CITIES[ZONES.get()[index]];
+    display_zone(ZONES.get()[index], now)
+}
+
+pub fn zone_city(index: usize) -> &'static str {
+    CITIES[index].0
+}
+
+pub fn zone_name(index: usize) -> &'static str {
+    CITIES[index].1.name()
+}
+
+pub fn zone_index(value: &str) -> Option<usize> {
+    CITIES.iter().position(|(_, zone)| zone.name() == value)
+}
+
+pub fn display_zone(index: usize, now: DateTime<Utc>) -> (String, String) {
+    let (name, zone) = CITIES[index];
     let local = now.with_timezone(&zone);
     (
         format!("{name}  ·  {}", local.format("%Z")),

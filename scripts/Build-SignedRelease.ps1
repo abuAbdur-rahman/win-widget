@@ -37,6 +37,10 @@ $nsis = (Get-Command makensis.exe -CommandType Application).Source
 $cargo = (Get-Command cargo.exe -CommandType Application).Source
 $repo = Split-Path -Parent $PSScriptRoot
 $previousKey = $env:DESKTILES_UPDATE_PUBLIC_KEY
+$revision = git -C $repo rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Could not identify the source commit.' }
+$changes = git -C $repo status --porcelain
+if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Sign from a clean DeskTiles checkout.' }
 
 function Invoke-Checked {
     param([string] $Executable, [string[]] $ArgumentList)
@@ -67,6 +71,10 @@ try {
     $package = ($metadata | ConvertFrom-Json).packages | Where-Object name -eq 'desktiles'
     $version = $package.version
     if (!$version) { throw 'Could not find the DeskTiles Cargo version.' }
+    $tagCommit = git rev-parse --verify "refs/tags/v${version}^{commit}"
+    if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $revision) {
+        throw "Check out the commit tagged v$version before signing."
+    }
 
     $destination = Join-Path $repo "target/signed/v$version"
     if (Test-Path -LiteralPath $destination) {

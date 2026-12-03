@@ -67,7 +67,7 @@ Serve the repository root with a local static server to try [the early manager p
 
 ## Beta status
 
-Hands-on Windows validation is still needed for mixed-DPI dragging, Show Desktop, Explorer restart recovery, and live media controls. Background blur and local MCP controls remain pending. Update signatures verify downloads inside DeskTiles; they do not grant Windows publisher trust.
+Hands-on Windows validation is still needed for mixed-DPI dragging, Show Desktop, Explorer restart recovery, and live media controls. Background blur and MCP write controls remain pending. Update signatures verify downloads inside DeskTiles; they do not grant Windows publisher trust.
 
 ## License
 
@@ -75,3 +75,22 @@ The source is publicly visible. The project has not yet selected an open-source 
 
 [releases]: https://github.com/abuAbdur-rahman/win-widget/releases
 [issues]: https://github.com/abuAbdur-rahman/win-widget/issues
+
+## Add widgets and connect a local AI client
+
+In **Desktop → Add widget**, choose a clock city or **System resources**. DeskTiles saves up to three added widgets alongside the original five. Toggle their visibility in the Desktop list, move them from Layout, or remove one from the Add widget menu to free its slot.
+
+DeskTiles includes an optional, read-only MCP server for local clients. It uses Python 3 and standard input/output. Add this entry to your client’s MCP configuration and replace the script path with the absolute path in your checkout.
+
+```json
+{
+  "mcpServers": {
+    "desktiles": {
+      "command": "python",
+      "args": ["C:/path/to/win-widget/scripts/desktiles-mcp.py"]
+    }
+  }
+}
+```
+
+The `list_widgets` tool reads saved widget types, time zones, and visibility. It works with DeskTiles closed and starts only when your MCP client launches it.

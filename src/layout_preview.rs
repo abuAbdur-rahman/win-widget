@@ -213,15 +213,8 @@ fn move_to(index: usize, target: POINT) -> bool {
 
 pub fn nudge(dx: i32, dy: i32) -> Option<usize> {
     let index = selected()?;
-    let p = origin(index)?;
-    move_to(
-        index,
-        POINT {
-            x: p.x + dx,
-            y: p.y + dy,
-        },
-    )
-    .then_some(index)
+    let bounds = clock::widget_bounds(index)?;
+    move_to(index, clock::nudge_target(bounds, dx, dy)).then_some(index)
 }
 
 pub fn can_undo() -> bool {
@@ -335,15 +328,18 @@ pub fn paint(dc: HDC, canvas: RECT, dpi: i32, palette: &Palette, selection_color
             .clamp(1, px(16));
         draw_widget_icon(
             dc,
-            index,
+            clock::widget_icon(index),
             bounds.left + px(8),
             bounds.top + px(4),
             icon,
-            palette.accent[index],
+            palette.accent[clock::widget_icon(index)],
         );
         if bounds.right - bounds.left >= px(38) && bounds.bottom - bounds.top >= px(35) {
             let label = match index {
-                0 | 1 => crate::world_clock::display(index, now).1,
+                0 | 1 => clock::clock_display(index, now).1,
+                i if i >= clock::BUILTIN_COUNT && !clock::is_system(i) => {
+                    clock::clock_display(i, now).1
+                }
                 2 => "Date".into(),
                 _ => clock::widget_name(index),
             };

@@ -50,6 +50,7 @@ const DARK: usize = 12;
 const OPACITY: usize = 13;
 const OPACITY_VALUE: usize = 32;
 const TBM_GETPOS: u32 = 0x0400;
+const TB_THUMBTRACK: usize = 5;
 const LAYOUT: usize = 18;
 const CLOCK_ONE: usize = 19;
 const CLOCK_TWO: usize = 20;
@@ -64,7 +65,11 @@ const UNDO: usize = 28;
 const SHOW_WIDGETS: usize = 29;
 const SCROLL: usize = 30;
 const LAYOUT_STATUS: usize = 31;
-const WIDGETS: [usize; 5] = [1, 2, 3, 16, 17];
+const ADD_WIDGET: usize = 33;
+const PREVIOUS: usize = 34;
+const PLAY_PAUSE: usize = 35;
+const NEXT: usize = 36;
+const WIDGETS: [usize; crate::clock::WIDGET_COUNT] = [1, 2, 3, 16, 17, 37, 38, 39];
 const NAV: [usize; 3] = [DESKTOP, LAYOUT, SETTINGS];
 const APPEARANCE: [usize; 2] = [LIGHT, DARK];
 const MOVE_BUTTONS: [usize; 4] = [LEFT, UP, DOWN, RIGHT];
@@ -137,6 +142,13 @@ pub fn create(instance: HINSTANCE) -> io::Result<HWND> {
             (WIDGETS[2], w!("Lagos date"), check),
             (WIDGETS[3], w!("Now Playing"), check),
             (WIDGETS[4], w!("System"), check),
+            (WIDGETS[5], w!("Added widget"), check),
+            (WIDGETS[6], w!("Added widget"), check),
+            (WIDGETS[7], w!("Added widget"), check),
+            (ADD_WIDGET, w!("Add widget"), push),
+            (PREVIOUS, w!("Previous track"), push),
+            (PLAY_PAUSE, w!("Play/Pause"), push),
+            (NEXT, w!("Next track"), push),
             (UPDATE, w!("Check for updates"), push | WS_GROUP),
             (SHORTCUT, w!("Create portable shortcut"), push),
             (EXIT, w!("Quit DeskTiles"), push),
@@ -351,13 +363,16 @@ impl Geometry {
         let mut rect = RECT::default();
         unsafe { GetClientRect(window, &mut rect) };
         let page = PAGE.get();
-        let frame = Frame::new(
+        let mut frame = Frame::new(
             rect.right * 96 / dpi,
             rect.bottom * 96 / dpi,
             page,
             visibility() != 0,
             PORTABLE.get(),
         );
+        frame.widget_count = (0..WIDGETS.len())
+            .filter(|&index| crate::clock::widget_exists(index))
+            .count() as i32;
         let scroll = SCROLL_Y.get()[page.slot()].clamp(0, frame.max_scroll());
         Self { frame, dpi, scroll }
     }
@@ -414,10 +429,18 @@ fn size_initial_window(window: HWND) {
 
 fn body_control(frame: &Frame, page: Page, id: usize) -> Option<Rect> {
     match page {
-        Page::Desktop => WIDGETS
-            .iter()
-            .position(|&widget| widget == id)
-            .map(|index| frame.widget(index as i32)),
+        Page::Desktop => match id {
+            ADD_WIDGET => Some(frame.add_widget()),
+            PREVIOUS..=NEXT if visibility() & (1 << crate::media::INDEX) != 0 => {
+                Some(frame.media_controls().segment((id - PREVIOUS) as i32, 3))
+            }
+            _ => WIDGETS
+                .iter()
+                .enumerate()
+                .filter(|&(index, _)| crate::clock::widget_exists(index))
+                .position(|(_, &widget)| widget == id)
+                .map(|row| frame.widget(row as i32)),
+        },
         Page::Layout => match id {
             LOCK => Some(frame.lock()),
             CLOCK_ONE | CLOCK_TWO => Some(frame.clocks().segment((id - CLOCK_ONE) as i32, 2)),
@@ -484,6 +507,10 @@ fn layout(window: HWND) {
     place(window, EXIT, Some(g.rect(f.quit(), false)));
     let page = PAGE.get();
     for id in WIDGETS.into_iter().chain(APPEARANCE).chain([
+        ADD_WIDGET,
+        PREVIOUS,
+        PLAY_PAUSE,
+        NEXT,
         LOCK,
         PICK,
         LEFT,
@@ -687,7 +714,9 @@ unsafe extern "system" fn window_proc(
         WM_VSCROLL if lparam as HWND == control(window, SCROLL) => {
             scrollbar(window, wparam as u16 as i32)
         }
-        WM_HSCROLL if lparam as HWND == control(window, OPACITY) => opacity_changed(window),
+        WM_HSCROLL if lparam as HWND == control(window, OPACITY) => {
+            opacity_changed(window, wparam & 0xffff == TB_THUMBTRACK);
+        }
         WM_MOUSEWHEEL => {
             let delta = (wparam >> 16) as u16 as i16 as i32 + WHEEL_REMAINDER.get();
             WHEEL_REMAINDER.set(delta % 120);
@@ -747,6 +776,10 @@ fn activate(window: HWND, id: usize) {
             toggle_layout_lock();
         }
         PICK => choose_widget(window),
+        ADD_WIDGET => widget_library(window),
+        PREVIOUS => crate::media::send(crate::media::Action::Previous),
+        PLAY_PAUSE => crate::media::send(crate::media::Action::Toggle),
+        NEXT => crate::media::send(crate::media::Action::Next),
         LEFT..=RIGHT => nudge(window, id, false),
         UNDO => undo(window),
         CLOCK_ONE | CLOCK_TWO => {
@@ -789,17 +822,24 @@ fn activate(window: HWND, id: usize) {
     }
 }
 
-fn opacity_changed(window: HWND) {
+fn opacity_changed(window: HWND, tracking: bool) {
     let percent = unsafe { SendMessageW(control(window, OPACITY), TBM_GETPOS, 0, 0) } as i32;
     let percent = percent.clamp(
         appearance::MIN_OPACITY_PERCENT,
         appearance::MAX_OPACITY_PERCENT,
     );
-    label(window, OPACITY_VALUE, &format!("{percent}%"));
     let opacity = appearance::opacity_alpha(percent);
-    if opacity != appearance::current().opacity {
+    if tracking {
         preview_opacity(opacity);
+        label(window, OPACITY_VALUE, &format!("{percent}%"));
+        return;
     }
+    crate::clock::commit_opacity(opacity);
+    let saved = appearance::opacity_percent(appearance::current().opacity);
+    if saved != percent {
+        unsafe { SendMessageW(control(window, OPACITY), TBM_SETPOS, 1, saved as isize) };
+    }
+    label(window, OPACITY_VALUE, &format!("{saved}%"));
 }
 
 fn key_action(window: HWND, id: usize, key: u16, run: bool) -> bool {
@@ -914,11 +954,14 @@ unsafe extern "system" fn button_proc(
                 POINTER_FOCUS.set(null_mut());
             }
         }
-        WM_SETFOCUS => POINTER_FOCUS.set(if unsafe { GetKeyState(VK_LBUTTON as i32) } < 0 {
-            hwnd
-        } else {
-            null_mut()
-        }),
+        WM_SETFOCUS => {
+            POINTER_FOCUS.set(if unsafe { GetKeyState(VK_LBUTTON as i32) } < 0 {
+                hwnd
+            } else {
+                null_mut()
+            });
+            reveal(unsafe { GetParent(hwnd) }, OPACITY);
+        }
         WM_KILLFOCUS if POINTER_FOCUS.with(|pointer| pointer.get() == hwnd) => {
             POINTER_FOCUS.set(null_mut());
         }
@@ -1109,6 +1152,75 @@ fn sync_editor(window: HWND) {
         }
         EnableWindow(control(window, UNDO), i32::from(layout_preview::can_undo()));
     }
+}
+
+fn widget_library(window: HWND) {
+    use crate::clock::{self, ExtraWidget};
+    const SYSTEM: usize = world_clock::CITY_COUNT + 1;
+    const REMOVE: usize = SYSTEM + 1;
+    let command = unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let flag = if clock::widget_slot_available() {
+            MF_ENABLED
+        } else {
+            MF_GRAYED
+        };
+        let clocks = CreatePopupMenu();
+        if !clocks.is_null() {
+            for zone in 0..world_clock::CITY_COUNT {
+                let label: Vec<u16> = world_clock::zone_city(zone)
+                    .encode_utf16()
+                    .chain([0])
+                    .collect();
+                AppendMenuW(clocks, MF_STRING, zone + 1, label.as_ptr());
+            }
+            if AppendMenuW(menu, MF_POPUP | flag, clocks as usize, w!("Clock")) == 0 {
+                DestroyMenu(clocks);
+            }
+        }
+        AppendMenuW(menu, MF_STRING | flag, SYSTEM, w!("System resources"));
+        if (clock::BUILTIN_COUNT..clock::WIDGET_COUNT).any(clock::widget_exists) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        }
+        for index in
+            (clock::BUILTIN_COUNT..clock::WIDGET_COUNT).filter(|&index| clock::widget_exists(index))
+        {
+            let label: Vec<u16> = format!("Remove {}", widget_name(index))
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            AppendMenuW(menu, MF_STRING, REMOVE + index, label.as_ptr());
+        }
+        let mut anchor = RECT::default();
+        GetWindowRect(control(window, ADD_WIDGET), &mut anchor);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY,
+            anchor.left,
+            anchor.bottom,
+            0,
+            window,
+            null(),
+        );
+        DestroyMenu(menu);
+        command as usize
+    };
+    let result = match command {
+        SYSTEM => clock::add_widget(ExtraWidget::System),
+        1..=world_clock::CITY_COUNT => clock::add_widget(ExtraWidget::Clock(command - 1)),
+        command if command >= REMOVE => {
+            layout_preview::cancel(window);
+            clock::remove_widget(command - REMOVE)
+        }
+        _ => return,
+    };
+    if let Err(error) = result {
+        clock::show_error("Could not change the widget library.", &error);
+    }
+    sync(window);
 }
 
 fn choose_widget(window: HWND) {
@@ -1309,7 +1421,15 @@ fn paint_button(window: HWND, hwnd: HWND, id: usize, dc: HDC, bounds: RECT) {
         hovered: HOVER.get() == hwnd,
     };
     if let Some(index) = WIDGETS.iter().position(|&widget| widget == id) {
-        controls::widget(dc, bounds, g.dpi, &style, state, index, &widget_name(index));
+        controls::widget(
+            dc,
+            bounds,
+            g.dpi,
+            &style,
+            state,
+            crate::clock::widget_icon(index),
+            &widget_name(index),
+        );
         return;
     }
     let symbol = match id {
@@ -1439,7 +1559,7 @@ fn paint(window: HWND) {
         let heading_top = frame.heading().y;
         match PAGE.get() {
             Page::Desktop => {
-                heading(x, heading_top, TITLE, "Your desktop");
+                heading(x, heading_top, TITLE, "Desktop");
                 let section = frame.widgets_heading();
                 heading(x, section.y, HEADING, "Widgets on desktop");
                 panel(frame.widgets());

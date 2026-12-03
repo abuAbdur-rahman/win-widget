@@ -22,7 +22,7 @@ Var PreviousUninstaller
 Var PreviousProcess
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles"
 
-Function .onInit
+!macro LockSetup
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\DeskTiles.Setup") p.r0 ?e'
   Pop $1
   StrCmp $0 0 setup_locked
@@ -33,6 +33,14 @@ Function .onInit
   SetErrorLevel 1
   System::Call 'user32::MessageBoxW(p 0, w "Another DeskTiles setup is running.", w "DeskTiles Setup", i 0x10)'
   Abort
+!macroend
+
+Function .onInit
+  !insertmacro LockSetup
+FunctionEnd
+
+Function un.onInit
+  !insertmacro LockSetup
 FunctionEnd
 
 Section "Install"
@@ -184,16 +192,12 @@ Section "Uninstall"
   IfErrors uninstall_busy
   Delete "$SMPROGRAMS\DeskTiles.lnk"
   IfErrors uninstall_failed
-  ClearErrors
-  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "DisplayName"
-  IfErrors remove_self
-  DeleteRegKey HKCU "${UNINSTALL_KEY}"
-  IfErrors uninstall_failed
-
-  remove_self:
+  ; Keep the Installed Apps entry if the uninstaller could not be removed.
   ClearErrors
   Delete /REBOOTOK "$INSTDIR\Uninstall.exe"
   IfErrors uninstall_failed
+  DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  IfErrors uninstall_registration
   RMDir /REBOOTOK "$INSTDIR"
   Goto uninstall_done
 
@@ -207,10 +211,20 @@ Section "Uninstall"
   SetErrorLevel 1
   Abort
 
+  uninstall_registration:
+  MessageBox MB_ICONSTOP "DeskTiles files were removed, but Windows could not remove the Installed Apps entry." /SD IDOK
+  SetErrorLevel 1
+  Abort
+
   uninstall_done:
 SectionEnd
 
 
 Function .onInstSuccess
+  ClearErrors
   Exec '"$INSTDIR\desktiles.exe"'
+  IfErrors 0 done
+  SetErrorLevel 1
+  System::Call 'user32::MessageBoxW(p 0, w "DeskTiles was installed, but Windows could not start it. Open DeskTiles from the Start menu to try again.", w "DeskTiles Setup", i 0x10)'
+  done:
 FunctionEnd
