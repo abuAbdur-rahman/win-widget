@@ -1,8 +1,9 @@
-use windows_sys::Win32::Foundation::{COLORREF, POINT};
+use windows_sys::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, HICON, LR_DEFAULTCOLOR,
 };
+use windows_sys::w;
 
 const ICO: &[u8] = include_bytes!("../assets/desktiles.ico");
 
@@ -30,6 +31,86 @@ pub fn app_icon(size: i32) -> HICON {
             size,
             LR_DEFAULTCOLOR,
         )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Symbol {
+    Desktop,
+    Layout,
+    Settings,
+    Light,
+    Dark,
+    Clock,
+    ChevronDown,
+    Left,
+    Up,
+    Down,
+    Right,
+    Undo,
+    Refresh,
+    Download,
+    Open,
+    Quit,
+    Pin,
+    Check,
+    Warning,
+}
+
+pub fn draw_symbol(dc: HDC, mut bounds: RECT, size: i32, symbol: Symbol, color: COLORREF) {
+    // Segoe MDL2 Assets is the built-in Windows icon font; these are documented glyph IDs.
+    let code = match symbol {
+        Symbol::Desktop => 0xE8A9,
+        Symbol::Layout => 0xE737,
+        Symbol::Settings => 0xE713,
+        Symbol::Light => 0xE706,
+        Symbol::Dark => 0xE708,
+        Symbol::Clock => 0xE823,
+        Symbol::ChevronDown => 0xE70D,
+        Symbol::Left => 0xE72B,
+        Symbol::Up => 0xE74A,
+        Symbol::Down => 0xE74B,
+        Symbol::Right => 0xE72A,
+        Symbol::Undo => 0xE7A7,
+        Symbol::Refresh => 0xE72C,
+        Symbol::Download => 0xE896,
+        Symbol::Open => 0xE8A7,
+        Symbol::Quit => 0xE7E8,
+        Symbol::Pin => 0xE718,
+        Symbol::Check => 0xE73E,
+        Symbol::Warning => 0xE7BA,
+    };
+    unsafe {
+        let font = CreateFontW(
+            -size,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            ANTIALIASED_QUALITY as u32,
+            DEFAULT_PITCH as u32,
+            w!("Segoe MDL2 Assets"),
+        );
+        if !font.is_null() {
+            let previous = SelectObject(dc, font);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, color);
+            DrawTextW(
+                dc,
+                &code,
+                1,
+                &mut bounds,
+                DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
+            );
+            SelectObject(dc, previous);
+            DeleteObject(font);
+        }
     }
 }
 
@@ -136,6 +217,35 @@ pub fn rounded_surface(
         if !pen.is_null() {
             DeleteObject(pen);
         }
+    }
+}
+
+pub fn rounded_outline(
+    dc: HDC,
+    bounds: windows_sys::Win32::Foundation::RECT,
+    diameter: i32,
+    color: COLORREF,
+    width: i32,
+) {
+    unsafe {
+        let pen = CreatePen(PS_SOLID, width.max(1), color);
+        if pen.is_null() {
+            return;
+        }
+        let old_pen = SelectObject(dc, pen);
+        let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RoundRect(
+            dc,
+            bounds.left,
+            bounds.top,
+            bounds.right,
+            bounds.bottom,
+            diameter,
+            diameter,
+        );
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        DeleteObject(pen);
     }
 }
 

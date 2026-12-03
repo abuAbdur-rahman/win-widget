@@ -8,11 +8,21 @@ pub struct Appearance {
     pub opacity: u8,
 }
 
-pub const OPACITIES: [u8; 3] = [255, 224, 184];
+pub const MIN_OPACITY_PERCENT: i32 = 0;
+pub const MAX_OPACITY_PERCENT: i32 = 100;
+pub const DEFAULT_OPACITY: u8 = 224;
+
+pub fn opacity_percent(opacity: u8) -> i32 {
+    (i32::from(opacity) * 100 + 127) / 255
+}
+
+pub fn opacity_alpha(percent: i32) -> u8 {
+    (percent.clamp(MIN_OPACITY_PERCENT, MAX_OPACITY_PERCENT) * 255 / 100) as u8
+}
 
 thread_local! {
     static CURRENT: Cell<Appearance> = const {
-        Cell::new(Appearance { light: false, opacity: OPACITIES[1] })
+        Cell::new(Appearance { light: false, opacity: DEFAULT_OPACITY })
     };
 }
 

@@ -13,6 +13,7 @@ RequestExecutionLevel user
 AutoCloseWindow true
 SetCompressor /SOLID lzma
 Icon "..\assets\desktiles.ico"
+UninstallIcon "..\assets\desktiles.ico"
 Page instfiles
 
 Section "Install"
@@ -51,6 +52,7 @@ Section "Install"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\DeskTiles.lnk" "$INSTDIR\desktiles.exe" "" "$INSTDIR\desktiles.exe" 0
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles" "DisplayName" "DeskTiles"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles" "DisplayIcon" '"$INSTDIR\desktiles.exe",0'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles" "InstallLocation" "$INSTDIR"
   !ifdef DESKTILES_VERSION
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskTiles" "DisplayVersion" "${DESKTILES_VERSION}"

@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
-use crate::appearance::{self, Appearance, OPACITIES};
+use crate::appearance::{self, Appearance};
 use crate::{media, system_tile, world_clock};
 
 const EXIT: usize = 10;
@@ -519,15 +519,36 @@ pub fn buffered_paint(window: HWND, draw: impl FnOnce(HDC, RECT)) {
 }
 
 fn paint_widget(window: HWND) {
-    buffered_paint(window, |dc, rect| unsafe {
-        let palette = appearance::current().palette();
-        paint_glass(dc, rect, palette.edge, palette.surface);
-        SetBkMode(dc, TRANSPARENT as i32);
+    unsafe {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = BeginPaint(window, &mut paint);
+        if dc.is_null() {
+            return;
+        }
+        // Compositing the surface ourselves lets the glass background fade while
+        // text and artwork stay fully opaque. Fall back to whole-window alpha if
+        // the layered surface cannot be created.
+        if !paint_layered(window) {
+            SetLayeredWindowAttributes(window, 0, appearance::current().opacity, LWA_ALPHA);
+            paint_widget_contents(window, dc);
+        }
+        EndPaint(window, &paint);
+    }
+}
 
-        let dpi = GetDpiForWindow(window).max(96) as i32;
-        let scale = |pixels| pixels * dpi / 96;
-        let index = widget_index(window).unwrap_or(0);
-        let accent = palette.accent[index];
+fn paint_widget_contents(window: HWND, dc: HDC) {
+    let mut rect = RECT::default();
+    let palette = appearance::current().palette();
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
+    unsafe { GetClientRect(window, &mut rect) };
+    paint_background(dc, rect, dpi, &palette);
+    paint_contents(window, dc, rect, &palette, dpi);
+}
+
+fn paint_background(dc: HDC, bounds: RECT, dpi: i32, palette: &appearance::Palette) {
+    paint_glass(dc, bounds, palette.edge, palette.surface);
+    let scale = |pixels| pixels * dpi / 96;
+    unsafe {
         let rim = CreateSolidBrush(palette.edge);
         if !rim.is_null() {
             FrameRect(
@@ -535,13 +556,102 @@ fn paint_widget(window: HWND) {
                 &RECT {
                     left: scale(10),
                     top: scale(7),
-                    right: rect.right - scale(10),
+                    right: bounds.right - scale(10),
                     bottom: scale(9),
                 },
                 rim,
             );
             DeleteObject(rim);
         }
+    }
+}
+
+fn paint_layered(window: HWND) -> bool {
+    unsafe {
+        let mut bounds = RECT::default();
+        if GetClientRect(window, &mut bounds) == 0 {
+            return false;
+        }
+        let width = bounds.right;
+        let height = bounds.bottom;
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+
+        let screen = CreateCompatibleDC(null_mut());
+        if screen.is_null() {
+            return false;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = null_mut();
+        let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bitmap.is_null() || bits.is_null() {
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            DeleteDC(screen);
+            return false;
+        }
+        let previous = SelectObject(screen, bitmap);
+
+        let palette = appearance::current().palette();
+        let dpi = GetDpiForWindow(window).max(96) as i32;
+        paint_background(screen, bounds, dpi, &palette);
+
+        let length = (width * height * 4) as usize;
+        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), length);
+        let backdrop = pixels.to_vec();
+        paint_contents(window, screen, bounds, &palette, dpi);
+
+        composite(pixels, &backdrop, appearance::current().opacity);
+
+        let size = SIZE {
+            cx: width,
+            cy: height,
+        };
+        let source = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let drawn = UpdateLayeredWindow(
+            window,
+            null_mut(),
+            null(),
+            &size,
+            screen,
+            &source,
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+
+        SelectObject(screen, previous);
+        DeleteObject(bitmap);
+        DeleteDC(screen);
+        drawn != 0
+    }
+}
+
+fn paint_contents(window: HWND, dc: HDC, rect: RECT, palette: &appearance::Palette, dpi: i32) {
+    unsafe {
+        SetBkMode(dc, TRANSPARENT as i32);
+        let scale = |pixels| pixels * dpi / 96;
+        let index = widget_index(window).unwrap_or(0);
+        let accent = palette.accent[index];
         if HOVERED.get() == window {
             let button = RECT {
                 left: rect.right - scale(44),
@@ -562,11 +672,11 @@ fn paint_widget(window: HWND) {
         }
         match index {
             media::INDEX => {
-                crate::media_tile::paint(window, dc, &palette);
+                crate::media_tile::paint(window, dc, palette);
                 return;
             }
             system_tile::INDEX => {
-                system_tile::paint(dc, &palette, dpi);
+                system_tile::paint(dc, palette, dpi);
                 return;
             }
             _ => {}
@@ -597,7 +707,24 @@ fn paint_widget(window: HWND) {
             &value,
         );
         SetTextAlign(dc, alignment);
-    });
+    }
+}
+
+/// Pixels the foreground touched stay opaque; untouched glass picks up the
+/// requested background opacity. The layered surface needs premultiplied color
+/// components, so both the color and the alpha carry the background opacity.
+fn composite(pixels: &mut [u8], backdrop: &[u8], background: u8) {
+    for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let start = index * 4;
+        let opaque = pixel[..3] != backdrop[start..start + 3];
+        // Keep a trace of alpha in the glass: Windows ignores fully transparent
+        // pixels for hit testing, and widgets must stay draggable at 0%.
+        let alpha = if opaque { 255 } else { background.max(1) };
+        for channel in &mut pixel[..3] {
+            *channel = (u32::from(*channel) * u32::from(alpha) / 255) as u8;
+        }
+        pixel[3] = alpha;
+    }
 }
 
 fn paint_glass(dc: HDC, bounds: RECT, highlight: COLORREF, surface: COLORREF) {
@@ -752,14 +879,17 @@ pub fn widget_bounds(index: usize) -> Option<RECT> {
     (unsafe { GetWindowRect(window, &mut rect) } != 0).then_some(rect)
 }
 
-pub fn set_widget_position(index: usize, position: POINT) {
+pub fn set_widget_position(index: usize, position: POINT) -> bool {
     if layout_locked() {
-        return;
+        return false;
     }
     let mut layout = LAYOUT.get();
     layout.positions[index] = Some(position);
     if save_layout(layout) {
         position_widget(WINDOWS.get()[index], index);
+        true
+    } else {
+        false
     }
 }
 
@@ -842,7 +972,6 @@ fn over_lock(window: HWND) -> bool {
 fn load_appearance() {
     if let Ok(data) = settings_path("appearance").and_then(std::fs::read)
         && let [light @ 0..=1, opacity] = data.as_slice()
-        && OPACITIES.contains(opacity)
     {
         appearance::set(Appearance {
             light: *light == 1,
@@ -852,6 +981,20 @@ fn load_appearance() {
 }
 
 pub fn change_appearance(value: Appearance) {
+    apply_appearance(value);
+    crate::manager::sync(MANAGER.get());
+}
+
+/// Applies a background-opacity change without re-laying out the manager, so
+/// dragging the slider stays smooth.
+pub fn preview_opacity(opacity: u8) {
+    apply_appearance(Appearance {
+        opacity,
+        ..appearance::current()
+    });
+}
+
+fn apply_appearance(value: Appearance) {
     match write_setting("appearance", &[u8::from(value.light), value.opacity]) {
         Ok(()) => {
             appearance::set(value);
@@ -859,15 +1002,11 @@ pub fn change_appearance(value: Appearance) {
         }
         Err(error) => show_error("Could not save appearance.", &error),
     }
-    crate::manager::sync(MANAGER.get());
 }
 
 fn refresh_appearance() {
     for window in WINDOWS.get() {
-        unsafe {
-            SetLayeredWindowAttributes(window, 0, appearance::current().opacity, LWA_ALPHA);
-            InvalidateRect(window, null(), 0);
-        }
+        unsafe { InvalidateRect(window, null(), 0) };
     }
 }
 
@@ -960,5 +1099,36 @@ fn save_layout(layout: Layout) -> bool {
             show_error("Could not save the desktop layout.", &error);
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_untouched_glass_takes_the_background_opacity() {
+        let backdrop = [10, 20, 30, 0, 200, 210, 220, 0];
+        let mut pixels = backdrop;
+        pixels[4] = 255;
+        composite(&mut pixels, &backdrop, 128);
+        assert_eq!(&pixels[..4], &[5, 10, 15, 128]);
+        assert_eq!(&pixels[4..], &[255, 210, 220, 255]);
+    }
+
+    #[test]
+    fn transparent_glass_still_accepts_pointer_hits() {
+        let backdrop = [10, 20, 30, 0];
+        let mut pixels = backdrop;
+        composite(&mut pixels, &backdrop, 0);
+        assert_eq!(pixels[3], 1);
+    }
+
+    #[test]
+    fn the_surface_stays_opaque_at_full_opacity() {
+        let backdrop = [10, 20, 30, 0];
+        let mut pixels = backdrop;
+        composite(&mut pixels, &backdrop, 255);
+        assert_eq!(pixels, [10, 20, 30, 255]);
     }
 }

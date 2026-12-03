@@ -61,14 +61,39 @@ pub fn choose(parent: HWND, button: HWND, index: usize) -> std::io::Result<bool>
             return Err(std::io::Error::last_os_error());
         }
         let mut zones = ZONES.get();
-        for (id, (name, _)) in CITIES.iter().enumerate() {
-            let label: Vec<u16> = name.encode_utf16().chain([0]).collect();
-            let checked = if zones[index] == id {
+        for (region, members) in [
+            ("Africa", &[0, 6][..]),
+            ("Americas", &[1, 3, 4][..]),
+            ("Europe", &[2, 5][..]),
+            ("Asia and Oceania", &[7, 8, 9, 10, 11][..]),
+        ] {
+            let submenu = CreatePopupMenu();
+            if submenu.is_null() {
+                let error = std::io::Error::last_os_error();
+                DestroyMenu(menu);
+                return Err(error);
+            }
+            for &id in members {
+                let label: Vec<u16> = CITIES[id].0.encode_utf16().chain([0]).collect();
+                let checked = if zones[index] == id {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
+                AppendMenuW(submenu, MF_STRING | checked, id + 1, label.as_ptr());
+            }
+            let label: Vec<u16> = region.encode_utf16().chain([0]).collect();
+            let checked = if members.contains(&zones[index]) {
                 MF_CHECKED
             } else {
                 MF_UNCHECKED
             };
-            AppendMenuW(menu, MF_STRING | checked, id + 1, label.as_ptr());
+            if AppendMenuW(menu, MF_POPUP | checked, submenu as usize, label.as_ptr()) == 0 {
+                let error = std::io::Error::last_os_error();
+                DestroyMenu(submenu);
+                DestroyMenu(menu);
+                return Err(error);
+            }
         }
         let mut bounds = RECT::default();
         GetClientRect(button, &mut bounds);

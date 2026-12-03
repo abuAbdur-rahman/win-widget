@@ -11,6 +11,14 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{Interface, PCWSTR};
 
+pub fn is_installed() -> bool {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let path = PathBuf::from(local).join("Programs/DeskTiles/desktiles.exe");
+    std::env::current_exe().is_ok_and(|exe| exe == path)
+}
+
 pub fn create() -> Result<(), Box<dyn std::error::Error>> {
     let exe = std::env::current_exe()?;
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };

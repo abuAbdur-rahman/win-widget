@@ -24,8 +24,8 @@ The original Beta 1 ZIP is portable and cannot install updates itself. [Installe
 | Lagos date | Local date and weekday for Lagos. |
 | Now Playing | Artwork, track details, and supported playback controls from the current Windows media session. Enable it in **Desktop**. |
 | System | Circular gauges for CPU, physical memory, and system disk usage. |
-| Layout | Preview visible widgets, unlock the layout, and drag them into place. Visibility, positions, and clock cities are saved. |
-| Appearance | Light and dark themes with three widget transparency presets. |
+| Layout | Unlock to drag widgets or select one and use the arrow keys. Hold Shift to move farther, or use **Undo move** to restore the last position. Visibility, positions, and clock cities are saved. |
+| Appearance | Light and dark themes and a 0–100% background opacity slider. Only the glass background fades; text and artwork stay fully opaque. |
 | Updates | Discover newer releases and open the release page for portable builds. In-app installation requires signed update assets and a build that includes the verification key. |
 
 **Close** hides the manager and leaves the widgets running. **Exit DeskTiles** closes the app and widgets. To reopen the manager, launch DeskTiles again or choose **Open DeskTiles** from a widget’s context menu.

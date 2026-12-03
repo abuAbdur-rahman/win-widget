@@ -134,6 +134,7 @@ version = "1.0.0-beta.2"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "find-msvc-tools",
  "minisign-verify",
  "semver",
  "serde",
