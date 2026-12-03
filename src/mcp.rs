@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, SyncSender},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,6 +32,19 @@ type Reply = Result<Value, String>;
 struct Job {
     request: Request,
     reply: SyncSender<Reply>,
+    expires_at: Instant,
+}
+
+impl Job {
+    fn run(self, now: Instant, handle: impl FnOnce(Request) -> Reply) {
+        let result = if now < self.expires_at {
+            handle(self.request)
+        } else {
+            Err("DeskTiles timed out before starting the request.".into())
+        };
+        // The bridge may have stopped waiting while the UI was busy.
+        let _ = self.reply.try_send(result);
+    }
 }
 
 struct Bridge {
@@ -135,7 +148,7 @@ fn serve(mut stream: TcpStream, token: &str, sender: &SyncSender<Job>) -> io::Re
     // One bounded line per connection. Slow or malformed local clients never block the UI.
     let mut reader = BufReader::new(&stream);
     let mut line = Vec::new();
-    let deadline = std::time::Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + TIMEOUT;
     loop {
         let data = reader.fill_buf()?;
         if data.is_empty() || std::time::Instant::now() > deadline {
@@ -169,8 +182,13 @@ fn serve(mut stream: TcpStream, token: &str, sender: &SyncSender<Job>) -> io::Re
         return Ok(());
     }
     let (reply, result) = mpsc::sync_channel(1);
-    let output = match sender.try_send(Job { request, reply }) {
-        Ok(()) => match result.recv_timeout(TIMEOUT) {
+    let expires_at = Instant::now() + TIMEOUT;
+    let output = match sender.try_send(Job {
+        request,
+        reply,
+        expires_at,
+    }) {
+        Ok(()) => match result.recv_timeout(expires_at.saturating_duration_since(Instant::now())) {
             Ok(Ok(value)) => json!({"result":value}),
             Ok(Err(error)) => json!({"error":error}),
             Err(_) => {
@@ -186,17 +204,19 @@ fn serve(mut stream: TcpStream, token: &str, sender: &SyncSender<Job>) -> io::Re
 pub fn dispatch() {
     let job = BRIDGE.with_borrow(|bridge| bridge.as_ref()?.jobs.try_recv().ok());
     if let Some(job) = job {
-        let mut result = execute(&job.request.tool, job.request.arguments);
-        if let Ok(value) = &mut result
-            && job.request.tool != "list_widgets"
-            && job.request.tool != "get_widget"
-        {
-            clock::sync_manager();
-            if let Some(object) = value.as_object_mut() {
-                object.insert("applied".into(), Value::Bool(true));
+        job.run(Instant::now(), |request| {
+            let mut result = execute(&request.tool, request.arguments);
+            if let Ok(value) = &mut result
+                && request.tool != "list_widgets"
+                && request.tool != "get_widget"
+            {
+                clock::sync_manager();
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("applied".into(), Value::Bool(true));
+                }
             }
-        }
-        let _ = job.reply.try_send(result);
+            result
+        });
     }
 }
 
@@ -317,5 +337,29 @@ pub fn copy_config(window: windows_sys::Win32::Foundation::HWND) -> io::Result<(
         };
         CloseClipboard();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_expired_mutation_does_not_start() {
+        let now = Instant::now();
+        let (reply, result) = mpsc::sync_channel(1);
+        let job = Job {
+            request: Request {
+                token: String::new(),
+                tool: "create_widget".into(),
+                arguments: json!({"type":"system"}),
+            },
+            reply,
+            expires_at: now,
+        };
+
+        job.run(now, |_| panic!("expired work reached the widget handler"));
+
+        assert!(result.try_recv().unwrap().is_err());
     }
 }

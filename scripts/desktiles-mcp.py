@@ -91,7 +91,7 @@ def reply(message):
         result = {
             "protocolVersion": protocol if protocol in PROTOCOLS else PROTOCOLS[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "desktiles", "version": "1.0.0-beta.4"},
+            "serverInfo": {"name": "desktiles", "version": "1.0.0-beta.5"},
         }
     elif method == "ping":
         result = {}
