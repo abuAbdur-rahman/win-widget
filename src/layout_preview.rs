@@ -168,6 +168,14 @@ pub fn cancel(window: HWND) {
     }
 }
 
+/// Drops the undo record for a widget that no longer exists, so a replacement
+/// in the same slot cannot inherit its last move.
+pub fn forget(index: usize) {
+    if LAST_MOVE.get().is_some_and(|last| last.index == index) {
+        LAST_MOVE.set(None);
+    }
+}
+
 pub fn finish(window: HWND, canvas: RECT, dpi: i32, point: POINT) -> Option<usize> {
     let drag = DRAG.take()?;
     let projection = Projection::new(canvas, dpi);

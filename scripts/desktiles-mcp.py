@@ -6,6 +6,20 @@ from pathlib import Path
 import sys
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+ZONES = (
+    "Africa/Lagos",
+    "America/Toronto",
+    "Europe/London",
+    "America/New_York",
+    "America/Los_Angeles",
+    "Europe/Paris",
+    "Africa/Johannesburg",
+    "Asia/Dubai",
+    "Asia/Kolkata",
+    "Asia/Singapore",
+    "Asia/Tokyo",
+    "Australia/Sydney",
+)
 TOOL = {
     "name": "list_widgets",
     "description": "List configured DeskTiles widgets and saved visibility.",
@@ -28,8 +42,8 @@ def widgets():
     root = Path(local) / "DeskTiles"
     zones = read_text(root, "time-zones")
     builtin = [
-        ("clock", zones[0] if zones else "Africa/Lagos"),
-        ("clock", zones[1] if len(zones) > 1 else "America/Toronto"),
+        ("clock", zones[0] if len(zones) > 0 and zones[0] in ZONES else "Africa/Lagos"),
+        ("clock", zones[1] if len(zones) > 1 and zones[1] in ZONES else "America/Toronto"),
         ("date", "Africa/Lagos"),
         ("now-playing", None),
         ("system", None),
@@ -40,14 +54,16 @@ def widgets():
         data = b""
     mask = data[0] if len(data) == 1 else 0b10111
     extra = read_text(root, "extra-widgets")[:3]
-    config = builtin + [
-        ("system", None) if value == "system" else ("clock", value)
-        for value in extra
-    ]
+    config = [(index + 1, kind, zone) for index, (kind, zone) in enumerate(builtin)]
+    for offset, value in enumerate(extra):
+        slot = len(builtin) + offset + 1
+        if value == "system":
+            config.append((slot, "system", None))
+        elif value in ZONES:
+            config.append((slot, "clock", value))
     return [
-        {"slot": index + 1, "type": kind, "timeZone": zone, "visible": bool(mask & (1 << index))}
-        for index, (kind, zone) in enumerate(config)
-        if zone != "-" and zone != ""
+        {"slot": slot, "type": kind, "timeZone": zone, "visible": bool(mask & (1 << (slot - 1)))}
+        for slot, kind, zone in config
     ]
 
 

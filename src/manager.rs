@@ -960,7 +960,6 @@ unsafe extern "system" fn button_proc(
             } else {
                 null_mut()
             });
-            reveal(unsafe { GetParent(hwnd) }, OPACITY);
         }
         WM_KILLFOCUS if POINTER_FOCUS.with(|pointer| pointer.get() == hwnd) => {
             POINTER_FOCUS.set(null_mut());
@@ -1067,11 +1066,14 @@ unsafe extern "system" fn slider_proc(
         WM_ERASEBKGND => return 1,
         WM_LBUTTONDOWN => POINTER_FOCUS.set(hwnd),
         WM_KEYDOWN => POINTER_FOCUS.set(null_mut()),
-        WM_SETFOCUS => POINTER_FOCUS.set(if unsafe { GetKeyState(VK_LBUTTON as i32) } < 0 {
-            hwnd
-        } else {
-            null_mut()
-        }),
+        WM_SETFOCUS => {
+            POINTER_FOCUS.set(if unsafe { GetKeyState(VK_LBUTTON as i32) } < 0 {
+                hwnd
+            } else {
+                null_mut()
+            });
+            reveal(unsafe { GetParent(hwnd) }, OPACITY);
+        }
         WM_NCDESTROY => unsafe {
             RemoveWindowSubclass(hwnd, Some(slider_proc), subclass);
         },
@@ -1213,6 +1215,7 @@ fn widget_library(window: HWND) {
         1..=world_clock::CITY_COUNT => clock::add_widget(ExtraWidget::Clock(command - 1)),
         command if command >= REMOVE => {
             layout_preview::cancel(window);
+            layout_preview::forget(command - REMOVE);
             clock::remove_widget(command - REMOVE)
         }
         _ => return,

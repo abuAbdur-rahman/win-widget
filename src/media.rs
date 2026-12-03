@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use windows::Graphics::Imaging::*;
@@ -66,6 +66,7 @@ pub struct Track {
     pub enabled: [bool; 3],
 }
 
+#[derive(Clone, Copy)]
 struct Command {
     action: Action,
     generation: u64,
@@ -79,11 +80,15 @@ struct Client {
 
 thread_local! {
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
+    /// Keeps the latest click while the worker is busy reading a track, so a
+    /// full command channel does not silently drop input.
+    static PENDING: RefCell<Option<Command>> = const { RefCell::new(None) };
 }
 
 pub fn set_visible(visible: bool) {
     if !visible {
         CLIENT.replace(None);
+        PENDING.replace(None);
     } else if CLIENT.with(|slot| slot.borrow().is_none()) {
         start();
     }
@@ -118,6 +123,13 @@ pub fn poll() -> bool {
         let Some(client) = slot.as_mut() else {
             return false;
         };
+        if let Some(command) = PENDING.take() {
+            match client.commands.try_send(command) {
+                Ok(()) => {}
+                Err(TrySendError::Full(command)) => PENDING.set(Some(command)),
+                Err(TrySendError::Disconnected(_)) => {}
+            };
+        }
         let Some(next) = client.updates.try_iter().last() else {
             return false;
         };
@@ -129,10 +141,13 @@ pub fn poll() -> bool {
 pub fn send(action: Action) {
     CLIENT.with(|slot| {
         if let Some(client) = slot.borrow().as_ref() {
-            let _ = client.commands.try_send(Command {
+            let command = Command {
                 action,
                 generation: client.current.generation,
-            });
+            };
+            if let Err(TrySendError::Full(command)) = client.commands.try_send(command) {
+                PENDING.set(Some(command));
+            }
         }
     });
 }
