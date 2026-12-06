@@ -1269,10 +1269,13 @@ pub fn refresh_layout(window: HWND) {
 }
 
 fn switch_page(window: HWND, page: Page) {
-    PICKER.set(Picker::default());
     if PAGE.get() == page {
+        if PICKER.get().active {
+            show_picker(window, Picker::default());
+        }
         return;
     }
+    PICKER.set(Picker::default());
     layout_preview::cancel(window);
     PAGE.set(page);
     WHEEL_REMAINDER.set(0);

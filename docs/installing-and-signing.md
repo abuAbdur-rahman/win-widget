@@ -48,7 +48,7 @@ For each new release, bump the DeskTiles package version in `Cargo.toml`, update
 With the matching source tag pushed and GitHub CLI authenticated, publish a prerelease like this (use your actual version and omit `--prerelease` for a stable release):
 
 ```powershell
-$version = '1.0.0-beta.4'
+$version = '1.0.0-beta.5'
 $setup = "target/signed/v$version/DeskTiles-Windows-x64-Setup.exe"
 gh release create "v$version" --repo abuAbdur-rahman/win-widget --verify-tag --prerelease --generate-notes $setup "$setup.minisig"
 ```

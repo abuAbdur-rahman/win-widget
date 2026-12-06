@@ -188,7 +188,7 @@ Section "Install"
 
   show_failure:
   SetErrorLevel 1
-  System::Call 'user32::MessageBoxW(p 0, w r3, w "DeskTiles Setup", i 0x10)'
+  MessageBox MB_ICONSTOP "$3" /SD IDOK
   Abort
 
   done:

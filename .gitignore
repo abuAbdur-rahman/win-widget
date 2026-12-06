@@ -2,4 +2,5 @@
 /installer/DeskTiles-Windows-x64-Setup.exe
 /installer/DeskTiles-Windows-x64-Setup.exe.minisig
 
-.vscode/
+config.bat
+node_modules
